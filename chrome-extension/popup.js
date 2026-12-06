@@ -181,7 +181,7 @@ async function checkBridge() {
     const data = await r.json();
     const wasOffline = !bridgeOnline;
     bridgeOnline = true;
-    pill.textContent = `● Bridge Ready (${data.site_count})`;
+    pill.textContent = `Bridge Ready (${data.site_count})`;
     pill.className = "bridge-pill online";
     banner.classList.add("hidden");
     if (!$("inp-output-dir").value.trim()) {
@@ -194,7 +194,7 @@ async function checkBridge() {
     return true;
   } catch {
     bridgeOnline = false;
-    pill.textContent = "● Bridge Offline";
+    pill.textContent = "Bridge Offline";
     pill.className = "bridge-pill offline";
     banner.classList.remove("hidden");
     return false;

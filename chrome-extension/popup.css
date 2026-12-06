@@ -20,7 +20,8 @@ body {
   width: 690px;
   min-height: 580px;
   max-height: 600px;
-  background: radial-gradient(circle at top right, #eef4ff 0%, #f4f7fb 55%, #f8fafc 100%);
+  background-color: var(--bg);
+  background-image: radial-gradient(circle at top right, #eef4ff 0%, #f4f7fb 55%, #f8fafc 100%);
   color: var(--text);
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 12.5px;
@@ -175,7 +176,7 @@ body.studio-mode .app-shell {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 12px;
+  padding: 10px 12px;
   scroll-behavior: smooth;
 }
 .content::-webkit-scrollbar { width: 6px; }
@@ -198,8 +199,8 @@ body.studio-mode .app-shell {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 11px;
-  padding: 10px 12px;
-  margin-bottom: 10px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
   transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
 }
@@ -229,8 +230,8 @@ body.studio-mode .app-shell {
 .grid-2-tight { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .grid-3-tight { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 6px; }
 .grid-4-tight { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.mode-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
-.mode-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+.mode-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 8px; }
+.mode-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px; }
 
 .mode-card {
   background: #ffffff;
@@ -554,8 +555,8 @@ input:disabled, select:disabled { opacity: .5; cursor: not-allowed; background: 
 /* Toast */
 .toast {
   position: absolute;
+  top: 52px;
   right: 14px;
-  bottom: 66px;
   background: #ecfdf5;
   border: 1px solid #6ee7b7;
   border-radius: 10px;
@@ -567,11 +568,11 @@ input:disabled, select:disabled { opacity: .5; cursor: not-allowed; background: 
   font-weight: 600;
   font-size: 11.5px;
   box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
-  z-index: 20;
+  z-index: 25;
   animation: toastSpring 0.25s var(--ease);
 }
 @keyframes toastSpring {
-  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  from { opacity: 0; transform: translateY(-8px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .toast-btn {
