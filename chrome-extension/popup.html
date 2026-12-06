@@ -16,8 +16,9 @@
         <span class="pro-pill">PRO</span>
       </div>
       <div class="header-right">
-        <span id="bridge-pill" class="bridge-pill offline" title="Companion bridge status">● Bridge Offline</span>
+        <span id="bridge-pill" class="bridge-pill offline" title="Companion bridge status (click to retry)">● Bridge Offline</span>
         <button id="btn-sites" class="icon-btn" title="Browse Supported Sites (1750+)">Sites</button>
+        <button id="btn-sidepanel" class="icon-btn" title="Dock in Chrome Side Panel">Side</button>
         <button id="btn-popout" class="icon-btn" title="Open in Pop-out Studio Window">↗</button>
       </div>
     </header>
@@ -33,6 +34,18 @@
 
     <!-- Main Scrollable Content -->
     <main class="content">
+      <!-- Offline Bridge Helper Banner -->
+      <div id="bridge-banner" class="bridge-banner hidden">
+        <div class="banner-text">
+          <strong>Local Companion Bridge Offline</strong>
+          <span>Start <code>chrome-extension\companion\start_bridge.bat</code> to enable yt-dlp + FFmpeg.</span>
+        </div>
+        <div class="row-compact">
+          <button id="btn-copy-bridge" class="btn">Copy Cmd</button>
+          <button id="btn-retry-bridge" class="btn accent">Retry</button>
+        </div>
+      </div>
+
       <!-- PAGE 1: DOWNLOAD -->
       <section id="page-download" class="page active">
         <div class="card">
@@ -48,8 +61,18 @@
           <div class="row">
             <input type="text" id="url-input" placeholder="YouTube, Instagram, fb.watch, TikTok, X, Reddit, 1750+ sites..." />
             <button id="btn-use-tab" class="btn" title="Grab active tab URL">Tab</button>
-            <button id="btn-sniff" class="btn" title="Detect HTML5 video/audio elements on active page">Sniff</button>
+            <button id="btn-sniff" class="btn" title="Detect live network streams (HLS/MP4) & page media">Sniff</button>
             <button id="btn-fetch-info" class="btn">Info</button>
+            <button id="btn-add-to-batch" class="btn" title="Add URL to Batch Queue">+Batch</button>
+          </div>
+
+          <!-- 1-Click Quick Launch Presets -->
+          <div class="preset-bar">
+            <span class="preset-label">Quick Run:</span>
+            <button id="preset-1080" class="chip-btn" title="Download immediately as 1080p MP4">1080p MP4</button>
+            <button id="preset-best" class="chip-btn" title="Download immediately in best available quality">Best Video</button>
+            <button id="preset-mp3" class="chip-btn" title="Extract 320kbps MP3 audio immediately">MP3 320k</button>
+            <button id="preset-split" class="chip-btn" title="Download full video + muted video + MP3 audio">Split Both</button>
           </div>
 
           <div id="info-preview" class="info-preview hidden">
@@ -136,7 +159,10 @@
           <div class="card">
             <div class="card-hdr"><span>Destination &amp; Extras</span></div>
             <label class="field-label">Save Folder</label>
-            <input type="text" id="inp-output-dir" placeholder="Default downloads folder" />
+            <div class="row">
+              <input type="text" id="inp-output-dir" placeholder="Default downloads folder" />
+              <button id="btn-pick-folder" class="btn" title="Browse save folder via native picker">Browse</button>
+            </div>
 
             <div class="grid-2-tight mt-6">
               <div>
@@ -214,9 +240,10 @@
       <section id="page-batch" class="page">
         <div class="card">
           <div class="card-hdr">
-            <span>URL Queue (one per line)</span>
+            <span>URL Queue <span id="batch-count-pill" class="badge">0 URLs</span></span>
             <div class="row-compact">
               <button id="btn-grab-tabs" class="btn" title="Add all open YouTube/IG/FB/TikTok/X tabs">Grab Media Tabs</button>
+              <button id="btn-clean-batch" class="btn" title="Extract unique HTTP/HTTPS links and deduplicate">Clean Links</button>
               <button id="btn-clear-batch" class="btn">Clear</button>
             </div>
           </div>
@@ -269,12 +296,13 @@
 
       <!-- PAGE 4: LOCAL EXTRACTOR -->
       <section id="page-local" class="page">
-        <div class="card drop-card">
-          <div class="card-hdr"><span id="local-file-label">Pick a video file or paste a local file path</span></div>
+        <div id="local-drop-zone" class="card drop-card">
+          <div class="card-hdr"><span id="local-file-label">Drop a file here, browse disk path (fast), or upload</span></div>
           <div class="row">
-            <input type="text" id="inp-local-path" placeholder="D:\path\to\video.mp4 (or choose file ->)" />
+            <input type="text" id="inp-local-path" placeholder="D:\path\to\video.mp4" />
             <input type="file" id="inp-local-file" accept="video/*,audio/*" hidden />
-            <button id="btn-pick-local" class="btn">Choose File</button>
+            <button id="btn-browse-local" class="btn" title="Pick disk path directly via native dialog (no upload needed)">Browse Disk</button>
+            <button id="btn-pick-local" class="btn" title="Pick via browser file upload">Upload File</button>
           </div>
         </div>
 
@@ -338,6 +366,7 @@
 
           <div class="row mt-8">
             <input type="text" id="inp-merge-audio" placeholder="Path to audio track to merge (.mp3/.m4a/.wav)..." disabled />
+            <button id="btn-browse-merge-audio" class="btn" disabled>Browse Audio</button>
           </div>
         </div>
 
@@ -350,8 +379,11 @@
       <section id="page-exports" class="page">
         <div class="card">
           <div class="card-hdr">
-            <span>Exported Files History</span>
-            <button id="btn-clear-history" class="btn">Clear</button>
+            <span>Exported Files <span id="history-count-pill" class="badge">0</span></span>
+            <div class="row-compact">
+              <input type="text" id="inp-history-filter" placeholder="Filter exports..." class="mini-search" />
+              <button id="btn-clear-history" class="btn">Clear</button>
+            </div>
           </div>
           <div id="exports-list" class="list-box">
             <div class="empty-hint">No exports yet.</div>
@@ -377,7 +409,7 @@
           <span id="sites-title">Supported Platforms</span>
           <button id="btn-close-sites" class="icon-btn">✕</button>
         </div>
-        <input type="text" id="inp-sites-filter" placeholder="Filter sites (facebook, instagram, tiktok, vimeo...)..." />
+        <input type="text" id="inp-sites-filter" placeholder="Filter 1750+ sites (youtube, instagram, facebook, tiktok, vimeo...)..." />
         <div id="sites-list" class="list-box mt-8"></div>
       </div>
     </div>

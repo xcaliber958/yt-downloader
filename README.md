@@ -43,10 +43,11 @@ A full Chrome addon version lives in `chrome-extension/` with the same dark obsi
 2. Open `chrome://extensions` in Chrome, enable **Developer mode**, click **Load unpacked**, and select the `chrome-extension/` folder.
 3. Extra browser powers included in the extension:
    - **Live Chrome Cookie Sync**: Streams decrypted cookies for the active site via `chrome.cookies` so login-protected or age-gated media downloads work without touching Chrome's locked SQLite DB.
-   - **Page Media & Stream Sniffer**: Scans active tab `<video>` / `<audio>` tags and embedded player frames.
-   - **Right-Click Context Menus**: Quick-download any page or link as MP4, MP3 Audio, or Split Video + Audio.
-   - **Grab All Media Tabs**: One-click batch import of open YouTube, Instagram, Facebook, TikTok, X, Reddit, Vimeo, and Twitch tabs.
-   - **Pop-Out Studio Window**: Expand the compact extension popup into a dedicated resizable desktop studio window.
+   - **Live Network & DOM Stream Sniffer**: Captures `.m3u8` (HLS), `.mpd` (DASH), `.mp4`, `.webm`, and audio streams via `webRequest` plus all iframe `<video>` / `<audio>` / `og:video` elements.
+   - **Side Panel + Pop-Out Studio + `Alt+Shift+Y`**: Dock Media Studio PRO persistently in Chrome's Side Panel, open a dedicated resizable studio window, or summon it anywhere with `Alt+Shift+Y`.
+   - **1-Click Presets & Background Tracking**: Instant **1080p MP4**, **Best Video**, **MP3 320k**, and **Split Both** launch chips, plus live toolbar badge `%` progress and auto-reconnect if you close & reopen the popup mid-download.
+   - **Right-Click Context Menus & Batch Queue**: Quick-download any page/link as MP4, MP3, or Split Both, or **Queue URL in Batch**, import open media tabs (`Grab Media Tabs`), and extract URLs from messy text (`Clean Links`).
+   - **Native Disk Pickers & Drag-and-Drop**: Browse output folders and local disk files natively without HTTP upload overhead, or drag & drop files straight onto the Extractor.
 
 ## Features
 

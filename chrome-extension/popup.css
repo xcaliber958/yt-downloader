@@ -384,3 +384,89 @@ input:disabled, select:disabled { opacity: .45; cursor: not-allowed; }
   border-radius: 12px;
   padding: 14px;
 }
+
+/* Offline Bridge Banner */
+.bridge-banner {
+  background: linear-gradient(90deg, rgba(127, 29, 29, 0.35), rgba(30, 41, 59, 0.55));
+  border: 1px solid #7f1d1d;
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.banner-text { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: #fecaca; }
+.banner-text strong { font-size: 12px; color: #fee2e2; }
+.banner-text code {
+  background: #090b12;
+  border: 1px solid #334155;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #93c5fd;
+  font-size: 10.5px;
+}
+.btn.accent {
+  background: linear-gradient(90deg, #2563eb, #6366f1);
+  border-color: #60a5fa;
+  color: #fff;
+}
+
+/* Quick Run Presets */
+.preset-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.preset-label { font-size: 10.5px; font-weight: 700; color: var(--muted); }
+.chip-btn {
+  background: #141b2d;
+  border: 1px solid #273452;
+  color: #c7d2fe;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: .15s;
+}
+.chip-btn:hover {
+  background: linear-gradient(90deg, #1d4ed8, #4f46e5);
+  border-color: #60a5fa;
+  color: #fff;
+}
+
+/* Captured Stream & Exports Helpers */
+.stream-kind {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #1e293b;
+  color: #60a5fa;
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+.sniff-item-url {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #cbd5e1;
+}
+.mini-search { width: 150px !important; padding: 4px 8px !important; font-size: 11px !important; }
+.drop-card.dragover {
+  border-color: #60a5fa;
+  background: #131c33;
+}
+
+@media (max-width: 540px) {
+  .grid-2, .grid-3-tight, .grid-4-tight, .mode-grid-4 {
+    grid-template-columns: 1fr 1fr;
+  }
+  .mode-grid-3 { grid-template-columns: 1fr 1fr; }
+}

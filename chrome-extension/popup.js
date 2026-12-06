@@ -50,11 +50,13 @@ let selectedLocalAction = "audio";
 let activeJobId = null;
 let pollTimer = null;
 let autoInfoTimer = null;
+let sitesFilterTimer = null;
+let bridgeWatchTimer = null;
 let lastInspectedUrl = "";
 let lastOutputDir = "";
 let searchResults = [];
 let selectedSearchIdx = -1;
-let allSites = [];
+let cachedHistory = [];
 let bridgeOnline = false;
 
 const $ = (id) => document.getElementById(id);
@@ -123,24 +125,61 @@ function switchPage(name) {
   });
 }
 
+function updateBatchCount() {
+  const urls = ($("inp-batch-urls").value || "")
+    .split(/\r?\n/)
+    .map((x) => x.trim())
+    .filter((x) => x && !x.startsWith("#"));
+  $("batch-count-pill").textContent = `${urls.length} URL${urls.length === 1 ? "" : "s"}`;
+}
+
+async function persistBatchQueue() {
+  updateBatchCount();
+  await chrome.storage.local.set({ ms_batch_urls: $("inp-batch-urls").value });
+}
+
 async function checkBridge() {
   const pill = $("bridge-pill");
+  const banner = $("bridge-banner");
   try {
     const r = await fetch(`${BRIDGE_URL}/api/status`);
     if (!r.ok) throw new Error();
     const data = await r.json();
+    const wasOffline = !bridgeOnline;
     bridgeOnline = true;
-    pill.textContent = `● Bridge Ready (${data.site_count} sites)`;
+    pill.textContent = `● Bridge Ready (${data.site_count})`;
     pill.className = "bridge-pill online";
+    banner.classList.add("hidden");
     if (!$("inp-output-dir").value.trim()) {
       $("inp-output-dir").value = data.default_output_dir;
       lastOutputDir = data.default_output_dir;
     }
+    if (wasOffline && $("url-input").value.trim() && !lastInspectedUrl) {
+      if (detectPlatform($("url-input").value) !== "other") fetchInfo(true);
+    }
+    return true;
   } catch {
     bridgeOnline = false;
-    pill.textContent = "● Bridge Offline (Click for info)";
+    pill.textContent = "● Bridge Offline";
     pill.className = "bridge-pill offline";
+    banner.classList.remove("hidden");
+    return false;
   }
+}
+
+function startBridgeWatcher() {
+  if (bridgeWatchTimer) clearInterval(bridgeWatchTimer);
+  bridgeWatchTimer = setInterval(() => {
+    if (!bridgeOnline) checkBridge();
+  }, 3500);
+}
+
+async function refreshSniffCount(tabId) {
+  if (!tabId) return;
+  chrome.runtime.sendMessage({ type: "getNetworkStreams", tabId }, (resp) => {
+    const count = (resp && resp.streams && resp.streams.length) || 0;
+    $("btn-sniff").textContent = count > 0 ? `Sniff (${count})` : "Sniff";
+  });
 }
 
 async function getCookiesFor(url) {
@@ -178,6 +217,7 @@ function syncLocalControls() {
   $("sel-convert-fmt").disabled = !isConvert;
   $("sel-convert-height").disabled = !isConvert;
   $("inp-merge-audio").disabled = !isMerge;
+  $("btn-browse-merge-audio").disabled = !isMerge;
 }
 
 async function saveSettings() {
@@ -200,13 +240,21 @@ async function saveSettings() {
     impersonate: $("chk-impersonate").checked,
     allow_playlist: $("chk-playlist").checked,
     skip_archive: $("chk-archive").checked,
-    use_chrome_cookies: $("chk-chrome-cookies").checked
+    use_chrome_cookies: $("chk-chrome-cookies").checked,
+    batch_mode: $("sel-batch-mode").value,
+    batch_quality: $("sel-batch-quality").value,
+    batch_audio: $("sel-batch-audio").value,
+    batch_workers: $("sel-batch-workers").value,
+    local_action: selectedLocalAction,
+    local_audio: $("sel-local-audio").value,
+    local_bitrate: $("sel-local-bitrate").value,
+    loudnorm: $("chk-loudnorm").checked
   };
   await chrome.storage.local.set({ ms_settings });
 }
 
 async function loadSettingsAndHistory() {
-  const data = await chrome.storage.local.get({ ms_settings: {}, ms_history: [] });
+  const data = await chrome.storage.local.get({ ms_settings: {}, ms_history: [], ms_batch_urls: "" });
   const s = data.ms_settings || {};
   if (s.mode) {
     selectedMode = s.mode;
@@ -236,22 +284,59 @@ async function loadSettingsAndHistory() {
   $("chk-archive").checked = Boolean(s.skip_archive);
   $("chk-chrome-cookies").checked = s.use_chrome_cookies !== false;
 
-  renderHistory(data.ms_history || []);
+  if (s.batch_mode) $("sel-batch-mode").value = s.batch_mode;
+  if (s.batch_quality) $("sel-batch-quality").value = s.batch_quality;
+  if (s.batch_audio) $("sel-batch-audio").value = s.batch_audio;
+  if (s.batch_workers) $("sel-batch-workers").value = s.batch_workers;
+
+  if (s.local_action) {
+    selectedLocalAction = s.local_action;
+    document.querySelectorAll("#local-op-grid .mode-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.action === selectedLocalAction);
+    });
+  }
+  if (s.local_audio) $("sel-local-audio").value = s.local_audio;
+  if (s.local_bitrate) $("sel-local-bitrate").value = s.local_bitrate;
+  $("chk-loudnorm").checked = Boolean(s.loudnorm);
+
+  if (data.ms_batch_urls) {
+    $("inp-batch-urls").value = data.ms_batch_urls;
+  }
+  updateBatchCount();
+
+  cachedHistory = data.ms_history || [];
+  renderHistory(cachedHistory);
   syncModeControls();
   syncLocalControls();
 }
 
-function renderHistory(items) {
+function renderHistory(items, filterText = "") {
+  const q = filterText.trim().toLowerCase();
+  const visible = q
+    ? items.filter((e) => (e.path + " " + (e.title || "") + " " + (e.label || "")).toLowerCase().includes(q))
+    : items;
+
+  $("history-count-pill").textContent = String(items.length);
   const box = $("exports-list");
-  if (!items.length) {
-    box.innerHTML = '<div class="empty-hint">No exports yet.</div>';
+  if (!visible.length) {
+    box.innerHTML = "";
+    const empty = document.createElement("div");
+    empty.className = "empty-hint";
+    empty.textContent = items.length ? "No matching exports." : "No exports yet.";
+    box.appendChild(empty);
     return;
   }
+
   box.innerHTML = "";
-  items.forEach((entry) => {
+  visible.forEach((entry) => {
     const row = document.createElement("div");
     row.className = "list-item";
-    row.innerHTML = `<span title="${entry.path}">[${entry.created_at || ""} • ${entry.label}] ${entry.path}</span>`;
+
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "sniff-item-url";
+    labelSpan.title = entry.path || "";
+    labelSpan.textContent = `[${entry.created_at || ""} • ${entry.label || "File"}] ${entry.path || ""}`;
+
     const btns = document.createElement("div");
     btns.className = "row-compact";
 
@@ -281,16 +366,23 @@ function renderHistory(items) {
 
     btns.appendChild(playBtn);
     btns.appendChild(folderBtn);
+    row.appendChild(labelSpan);
     row.appendChild(btns);
     box.appendChild(row);
   });
 }
 
-async function addHistoryEntries(entries) {
+async function addHistoryEntries(entries, jobId = "") {
   const data = await chrome.storage.local.get({ ms_history: [] });
-  const updated = [...entries, ...data.ms_history].slice(0, 100);
-  await chrome.storage.local.set({ ms_history: updated });
-  renderHistory(updated);
+  const existing = data.ms_history || [];
+  const seen = new Set(existing.map((e) => `${e.job_id || ""}|${e.path}`));
+  const fresh = entries.filter((e) => !seen.has(`${jobId}|${e.path}`)).map((e) => ({ ...e, job_id: jobId }));
+  const updated = [...fresh, ...existing].slice(0, 120);
+  if (fresh.length) {
+    await chrome.storage.local.set({ ms_history: updated });
+  }
+  cachedHistory = updated;
+  renderHistory(cachedHistory, $("inp-history-filter").value);
 }
 
 async function fetchInfo(silent = false) {
@@ -352,13 +444,20 @@ function setBusy(busy) {
 
 function pollJob(jobId) {
   activeJobId = jobId;
+  chrome.storage.local.set({ ms_active_job_id: jobId });
+  chrome.runtime.sendMessage({ type: "monitorJob", jobId });
   if (pollTimer) clearInterval(pollTimer);
   let lastLogCount = 0;
 
-  pollTimer = setInterval(async () => {
+  const tick = async () => {
     try {
       const r = await fetch(`${BRIDGE_URL}/api/jobs/${jobId}`);
-      if (!r.ok) return;
+      if (!r.ok) {
+        clearInterval(pollTimer);
+        activeJobId = null;
+        setBusy(false);
+        return;
+      }
       const job = await r.json();
       setStatus(job.percent || 0, job.message || "Working...");
 
@@ -367,9 +466,10 @@ function pollJob(jobId) {
         appendLog(logs[lastLogCount++]);
       }
 
-      if (job.status === "done" || job.status === "error") {
+      if (job.status === "done" || job.status === "error" || job.status === "cancelled") {
         clearInterval(pollTimer);
         activeJobId = null;
+        chrome.storage.local.remove("ms_active_job_id");
         setBusy(false);
 
         if (job.status === "done") {
@@ -381,17 +481,37 @@ function pollJob(jobId) {
             title: job.title || "",
             created_at: now
           }));
-          if (entries.length) await addHistoryEntries(entries);
+          if (entries.length) await addHistoryEntries(entries, jobId);
           showToast(`Saved: ${(job.title || "Media").slice(0, 36)}`, "Open Folder", () => openFolder(lastOutputDir));
-        } else {
+        } else if (job.status === "error") {
           showToast(`Error: ${(job.error || "Failed").slice(0, 60)}`);
+        } else {
+          showToast("Cancelled");
         }
       }
     } catch {
       clearInterval(pollTimer);
       setBusy(false);
     }
-  }, 500);
+  };
+
+  tick();
+  pollTimer = setInterval(tick, 500);
+}
+
+async function reconnectActiveJob() {
+  if (!bridgeOnline) return;
+  try {
+    const r = await fetch(`${BRIDGE_URL}/api/jobs`);
+    if (!r.ok) return;
+    const data = await r.json();
+    const running = (data.jobs || []).find((j) => j.status === "running" || j.status === "queued");
+    if (running) {
+      setBusy(true);
+      setStatus(running.percent || 0, running.message || "Resuming...");
+      pollJob(running.job_id);
+    }
+  } catch {}
 }
 
 async function openFolder(path) {
@@ -402,7 +522,7 @@ async function openFolder(path) {
   }).catch(() => {});
 }
 
-async function startDownload(overrideUrl, overrideMode) {
+async function startDownload(overrideUrl, overrideMode, overrides = {}) {
   if (!bridgeOnline) {
     showToast("Bridge offline — run companion/start_bridge.bat");
     return;
@@ -420,11 +540,11 @@ async function startDownload(overrideUrl, overrideMode) {
   const payload = {
     url,
     mode: overrideMode || selectedMode,
-    quality: $("sel-quality").value,
-    format_id: $("sel-format-id").value || null,
-    video_container: $("sel-container").value,
-    audio_format: $("sel-audio-fmt").value,
-    audio_bitrate: $("sel-audio-bitrate").value,
+    quality: overrides.quality || $("sel-quality").value,
+    format_id: overrides.format_id !== undefined ? overrides.format_id : ($("sel-format-id").value || null),
+    video_container: overrides.video_container || $("sel-container").value,
+    audio_format: overrides.audio_format || $("sel-audio-fmt").value,
+    audio_bitrate: overrides.audio_bitrate || $("sel-audio-bitrate").value,
     output_dir: $("inp-output-dir").value.trim(),
     cookies_txt,
     allow_playlist: $("chk-playlist").checked,
@@ -475,10 +595,13 @@ async function runSearch() {
     searchResults = data.results || [];
     selectedSearchIdx = -1;
     const box = $("search-results");
+    box.innerHTML = "";
     if (!searchResults.length) {
-      box.innerHTML = '<div class="empty-hint">No results found.</div>';
+      const empty = document.createElement("div");
+      empty.className = "empty-hint";
+      empty.textContent = "No results found.";
+      box.appendChild(empty);
     } else {
-      box.innerHTML = "";
       searchResults.forEach((hit, idx) => {
         const div = document.createElement("div");
         div.className = "list-item";
@@ -505,6 +628,8 @@ async function runSearch() {
 
 async function startBatch() {
   if (!bridgeOnline) return showToast("Start companion bridge first.");
+  await saveSettings();
+  await persistBatchQueue();
   const urls = $("inp-batch-urls").value
     .split(/\r?\n/)
     .map((x) => x.trim())
@@ -539,6 +664,7 @@ async function startBatch() {
 
 async function startExtract() {
   if (!bridgeOnline) return showToast("Start companion bridge first.");
+  await saveSettings();
   const picker = $("inp-local-file");
   const pathVal = $("inp-local-path").value.trim();
   const picked = picker.files && picker.files[0];
@@ -566,7 +692,7 @@ async function startExtract() {
     } else {
       if (!pathVal) {
         setBusy(false);
-        return showToast("Choose a file or enter a local file path.");
+        return showToast("Browse a local file path or choose a file.");
       }
       const h = $("sel-convert-height").value;
       resp = await fetch(`${BRIDGE_URL}/api/extract-path`, {
@@ -598,6 +724,41 @@ async function startExtract() {
   }
 }
 
+async function querySitesModal(query) {
+  const box = $("sites-list");
+  try {
+    const r = await fetch(`${BRIDGE_URL}/api/sites?q=${encodeURIComponent(query)}`);
+    const data = await r.json();
+    $("sites-title").textContent = `${data.total} Supported Sites`;
+    const sites = data.sites || [];
+    box.innerHTML = "";
+    if (!sites.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-hint";
+      empty.textContent = "No matching sites.";
+      box.appendChild(empty);
+      return;
+    }
+    sites.slice(0, 250).forEach((s) => {
+      const div = document.createElement("div");
+      div.className = "list-item";
+      div.textContent = s;
+      box.appendChild(div);
+    });
+  } catch {
+    showToast("Failed to load supported sites.");
+  }
+}
+
+function handlePickedLocalFile(file) {
+  if (!file) return;
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  $("inp-local-file").files = dt.files;
+  $("inp-local-path").value = file.name;
+  $("local-file-label").textContent = `Selected for Upload: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
+}
+
 async function init() {
   if (new URLSearchParams(location.search).get("studio") === "1") {
     document.body.classList.add("studio-mode");
@@ -605,16 +766,33 @@ async function init() {
 
   await loadSettingsAndHistory();
   await checkBridge();
+  startBridgeWatcher();
+  await reconnectActiveJob();
 
-  // Auto-load current Chrome tab URL
+  // Auto-load current Chrome tab URL & live captured stream badge count
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const active = tabs && tabs[0];
-    if (active && active.url && active.url.startsWith("http")) {
-      $("url-input").value = active.url;
-      updateBadge(active.url);
-      if (bridgeOnline && detectPlatform(active.url) !== "other") {
-        fetchInfo(true);
+    if (active) {
+      refreshSniffCount(active.id);
+      if (active.url && active.url.startsWith("http")) {
+        $("url-input").value = active.url;
+        updateBadge(active.url);
+        if (bridgeOnline && detectPlatform(active.url) !== "other") {
+          fetchInfo(true);
+        }
       }
+    }
+  });
+
+  // Refresh exports automatically when background downloads finish
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.ms_history) {
+      cachedHistory = changes.ms_history.newValue || [];
+      renderHistory(cachedHistory, $("inp-history-filter").value);
+    }
+    if (area === "local" && changes.ms_batch_urls && document.activeElement !== $("inp-batch-urls")) {
+      $("inp-batch-urls").value = changes.ms_batch_urls.newValue || "";
+      updateBatchCount();
     }
   });
 
@@ -632,6 +810,12 @@ async function init() {
       syncModeControls();
     };
   });
+
+  // Quick Launch Presets
+  $("preset-1080").onclick = () => startDownload(null, "video", { quality: "1080", video_container: "mp4", format_id: null });
+  $("preset-best").onclick = () => startDownload(null, "video", { quality: "best", format_id: null });
+  $("preset-mp3").onclick = () => startDownload(null, "audio", { audio_format: "mp3", audio_bitrate: "320", format_id: null });
+  $("preset-split").onclick = () => startDownload(null, "both", { format_id: null });
 
   // Local Extractor cards
   document.querySelectorAll("#local-op-grid .mode-card").forEach((card) => {
@@ -658,13 +842,25 @@ async function init() {
 
   $("btn-use-tab").onclick = () => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const u = tabs && tabs[0] && tabs[0].url;
+      const tab = tabs && tabs[0];
+      if (tab) refreshSniffCount(tab.id);
+      const u = tab && tab.url;
       if (u && u.startsWith("http")) {
         $("url-input").value = u;
         updateBadge(u);
         fetchInfo(true);
       }
     });
+  };
+
+  $("btn-add-to-batch").onclick = async () => {
+    const u = $("url-input").value.trim();
+    if (!u.startsWith("http")) return showToast("Enter a valid URL first.");
+    const lines = ($("inp-batch-urls").value || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (!lines.includes(u)) lines.push(u);
+    $("inp-batch-urls").value = lines.join("\n");
+    await persistBatchQueue();
+    showToast(`Added to Batch (${lines.length} queued)`);
   };
 
   $("btn-sniff").onclick = () => {
@@ -676,18 +872,41 @@ async function init() {
         const box = $("sniff-box");
         if (!media.length) {
           box.classList.add("hidden");
-          return showToast("No direct <video>/<audio> elements found on this page.");
+          return showToast("No direct streams or HTML5 media captured yet. Play the video first!");
         }
         box.innerHTML = "";
         media.forEach((m) => {
           const item = document.createElement("div");
           item.className = "sniff-item";
-          item.textContent = `[${m.kind.toUpperCase()}] ${m.url.slice(0, 72)}`;
+
+          const tag = document.createElement("span");
+          tag.className = "stream-kind";
+          tag.textContent = m.kind.toUpperCase();
+
+          const text = document.createElement("span");
+          text.className = "sniff-item-url";
+          text.title = m.url;
+          text.textContent = m.url;
+
+          const copyBtn = document.createElement("button");
+          copyBtn.className = "btn";
+          copyBtn.textContent = "Copy";
+          copyBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            navigator.clipboard.writeText(m.url);
+            showToast("Stream URL copied");
+          };
+
           item.onclick = () => {
             $("url-input").value = m.url;
             updateBadge(m.url);
             box.classList.add("hidden");
+            fetchInfo(true);
           };
+
+          item.appendChild(tag);
+          item.appendChild(text);
+          item.appendChild(copyBtn);
           box.appendChild(item);
         });
         box.classList.remove("hidden");
@@ -697,6 +916,57 @@ async function init() {
 
   $("btn-fetch-info").onclick = () => fetchInfo(false);
   $("btn-start-download").onclick = () => startDownload();
+
+  // Native Folder & Local File Pickers
+  $("btn-pick-folder").onclick = async () => {
+    if (!bridgeOnline) return showToast("Start companion bridge to browse folders.");
+    const r = await fetch(`${BRIDGE_URL}/api/pick-folder`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: $("inp-output-dir").value.trim() })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (data.path) {
+      $("inp-output-dir").value = data.path;
+      lastOutputDir = data.path;
+      await saveSettings();
+    }
+  };
+
+  $("btn-browse-local").onclick = async () => {
+    if (!bridgeOnline) return showToast("Start companion bridge for fast disk file picker.");
+    const r = await fetch(`${BRIDGE_URL}/api/pick-file`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Select Local Video / Audio", kind: "media" })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (data.path) {
+      $("inp-local-path").value = data.path;
+      $("local-file-label").textContent = `Local Disk Path: ${data.path.split(/[\\/]/).pop()}`;
+    }
+  };
+
+  $("btn-browse-merge-audio").onclick = async () => {
+    if (!bridgeOnline) return showToast("Start companion bridge to browse audio file.");
+    const r = await fetch(`${BRIDGE_URL}/api/pick-file`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Select Audio Track to Merge", kind: "audio" })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (data.path) $("inp-merge-audio").value = data.path;
+  };
+
+  // Offline Bridge Helper Actions
+  $("btn-retry-bridge").onclick = async () => {
+    const ok = await checkBridge();
+    showToast(ok ? "Bridge connected!" : "Still offline — run start_bridge.bat");
+  };
+  $("btn-copy-bridge").onclick = () => {
+    navigator.clipboard.writeText("chrome-extension\\companion\\start_bridge.bat");
+    showToast("Copied start_bridge.bat path");
+  };
 
   // Search
   $("btn-search").onclick = runSearch;
@@ -716,31 +986,57 @@ async function init() {
   $("btn-search-both").onclick = () => selectedSearchIdx >= 0 ? startDownload(searchResults[selectedSearchIdx].url, "both") : showToast("Select a result.");
 
   // Batch
+  $("inp-batch-urls").addEventListener("input", persistBatchQueue);
   $("btn-grab-tabs").onclick = () => {
-    chrome.runtime.sendMessage({ type: "getMediaTabs" }, (resp) => {
+    chrome.runtime.sendMessage({ type: "getMediaTabs" }, async (resp) => {
       const urls = (resp && resp.urls) || [];
       if (!urls.length) return showToast("No open YouTube/IG/FB/TikTok/X tabs found.");
-      $("inp-batch-urls").value = urls.join("\n");
+      const existing = ($("inp-batch-urls").value || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      const merged = [...new Set([...existing, ...urls])];
+      $("inp-batch-urls").value = merged.join("\n");
+      await persistBatchQueue();
       showToast(`Imported ${urls.length} open media tab(s)`);
     });
   };
-  $("btn-clear-batch").onclick = () => { $("inp-batch-urls").value = ""; };
+  $("btn-clean-batch").onclick = async () => {
+    const raw = $("inp-batch-urls").value || "";
+    const found = raw.match(/https?:\/\/[^\s"'<>]+/g) || [];
+    const unique = [...new Set(found)];
+    $("inp-batch-urls").value = unique.join("\n");
+    await persistBatchQueue();
+    showToast(`Extracted ${unique.length} unique URL(s)`);
+  };
+  $("btn-clear-batch").onclick = async () => {
+    $("inp-batch-urls").value = "";
+    await persistBatchQueue();
+  };
   $("btn-start-batch").onclick = startBatch;
 
-  // Local Extractor
+  // Local Extractor & Drag-and-Drop
   $("btn-pick-local").onclick = () => $("inp-local-file").click();
   $("inp-local-file").onchange = () => {
-    const f = $("inp-local-file").files && $("inp-local-file").files[0];
-    if (f) {
-      $("inp-local-path").value = f.name;
-      $("local-file-label").textContent = `Selected: ${f.name} (${(f.size / (1024 * 1024)).toFixed(2)} MB)`;
-    }
+    handlePickedLocalFile($("inp-local-file").files && $("inp-local-file").files[0]);
   };
+  const dropZone = $("local-drop-zone");
+  dropZone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropZone.classList.add("dragover");
+  });
+  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+  dropZone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropZone.classList.remove("dragover");
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+      handlePickedLocalFile(e.dataTransfer.files[0]);
+    }
+  });
   $("btn-start-extract").onclick = startExtract;
 
   // Exports & Logs
+  $("inp-history-filter").addEventListener("input", (e) => renderHistory(cachedHistory, e.target.value));
   $("btn-clear-history").onclick = async () => {
     await chrome.storage.local.set({ ms_history: [] });
+    cachedHistory = [];
     renderHistory([]);
     $("log-box").textContent = "";
   };
@@ -753,6 +1049,15 @@ async function init() {
     }
   };
   $("btn-open-folder").onclick = () => openFolder(lastOutputDir);
+
+  $("btn-sidepanel").onclick = () => {
+    if (!chrome.sidePanel) return showToast("Side Panel requires Chrome 114+");
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const winId = tabs && tabs[0] && tabs[0].windowId;
+      if (winId) chrome.sidePanel.open({ windowId: winId }).catch(() => showToast("Right-click page -> Open Side Panel Studio"));
+    });
+  };
+
   $("btn-popout").onclick = () => {
     chrome.windows.create({
       url: chrome.runtime.getURL("popup.html?studio=1"),
@@ -762,38 +1067,21 @@ async function init() {
     });
   };
 
-  $("bridge-pill").onclick = () => {
-    if (!bridgeOnline) {
-      showToast("Run: python chrome-extension/companion/bridge.py");
-      checkBridge();
-    }
-  };
+  $("bridge-pill").onclick = () => checkBridge();
 
-  // Supported Sites modal
-  $("btn-sites").onclick = async () => {
+  // Supported Sites modal (live server-side search across all 1,752+ sites)
+  $("btn-sites").onclick = () => {
     if (!bridgeOnline) return showToast("Start companion bridge to browse 1750+ sites.");
     $("sites-modal").classList.remove("hidden");
-    const r = await fetch(`${BRIDGE_URL}/api/sites`);
-    const data = await r.json();
-    allSites = data.sites || [];
-    $("sites-title").textContent = `${data.total} Supported Sites`;
-    renderSites("");
+    $("inp-sites-filter").value = "";
+    querySitesModal("");
+    $("inp-sites-filter").focus();
   };
   $("btn-close-sites").onclick = () => $("sites-modal").classList.add("hidden");
-  $("inp-sites-filter").oninput = (e) => renderSites(e.target.value);
-}
-
-function renderSites(q) {
-  const cleaned = q.trim().toLowerCase();
-  const matches = cleaned ? allSites.filter((s) => s.toLowerCase().includes(cleaned)) : allSites;
-  const box = $("sites-list");
-  box.innerHTML = "";
-  matches.slice(0, 200).forEach((s) => {
-    const div = document.createElement("div");
-    div.className = "list-item";
-    div.textContent = s;
-    box.appendChild(div);
-  });
+  $("inp-sites-filter").oninput = (e) => {
+    if (sitesFilterTimer) clearTimeout(sitesFilterTimer);
+    sitesFilterTimer = setTimeout(() => querySitesModal(e.target.value), 160);
+  };
 }
 
 document.addEventListener("DOMContentLoaded", init);

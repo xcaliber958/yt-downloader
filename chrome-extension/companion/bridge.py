@@ -6,6 +6,7 @@ import base64
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -125,6 +126,36 @@ class PathActionReq(BaseModel):
     path: str
 
 
+class PickFileReq(BaseModel):
+    title: str = "Select Media File"
+    kind: str = "media"  # media | audio
+
+
+def _run_tk_picker(mode: str, title: str = "Select", initial_dir: str = "", kind: str = "media") -> str:
+    """Open a topmost native file/folder dialog in an isolated subprocess."""
+    if mode == "folder":
+        code = (
+            "import tkinter as tk, tkinter.filedialog as fd\n"
+            "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
+            "p = fd.askdirectory(title=%r, initialdir=%r or None)\n"
+            "r.destroy(); print(p or '')\n"
+        ) % (title, initial_dir)
+    else:
+        filetypes = (
+            [("Audio Files", "*.mp3 *.m4a *.wav *.flac *.opus *.aac *.ogg"), ("All Files", "*.*")]
+            if kind == "audio"
+            else [("Media Files", "*.mp4 *.mkv *.webm *.mov *.avi *.flv *.mp3 *.m4a *.wav *.flac"), ("All Files", "*.*")]
+        )
+        code = (
+            "import tkinter as tk, tkinter.filedialog as fd\n"
+            "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
+            "p = fd.askopenfilename(title=%r, initialdir=%r or None, filetypes=%r)\n"
+            "r.destroy(); print(p or '')\n"
+        ) % (title, initial_dir, filetypes)
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    return (proc.stdout or "").strip()
+
+
 def _write_temp_cookies(cookies_txt: str) -> Path | None:
     cleaned = cookies_txt.strip()
     if not cleaned:
@@ -166,8 +197,10 @@ def _run_download(job_id: str, req: DownloadReq) -> None:
             downloaded = info.get("downloaded_bytes") or 0
             pct = int(downloaded * 100 / total) if total > 0 else 0
             speed = info.get("speed")
+            eta = info.get("eta")
             speed_txt = f" • {speed / (1024 * 1024):.2f} MB/s" if speed else ""
-            _update_job(job_id, percent=min(pct, 99), message=f"Downloading {pct}%{speed_txt}")
+            eta_txt = f" • ETA {int(eta)}s" if isinstance(eta, (int, float)) and eta >= 0 else ""
+            _update_job(job_id, percent=min(pct, 99), message=f"Downloading {pct}%{speed_txt}{eta_txt}")
         elif state == "finished":
             name = Path(str(info.get("filename", "stream"))).name
             _update_job(job_id, percent=99, message="Merging / extracting with FFmpeg...")
@@ -372,7 +405,36 @@ def api_status() -> dict[str, Any]:
 @app.get("/api/sites")
 def api_sites(q: str = "") -> dict[str, Any]:
     sites = core.list_supported_sites(q)
-    return {"total": core.get_supported_platform_count(), "sites": sites[:300]}
+    return {"total": core.get_supported_platform_count(), "sites": sites}
+
+
+@app.get("/api/jobs")
+def api_jobs() -> dict[str, Any]:
+    with _JOBS_LOCK:
+        jobs = [asdict(j) for j in list(_JOBS.values())[-20:]]
+    jobs.reverse()
+    return {"jobs": jobs}
+
+
+@app.post("/api/pick-folder")
+def api_pick_folder(req: PathActionReq | None = None) -> dict[str, str]:
+    initial = req.path if req and req.path and Path(req.path).is_dir() else str(DEFAULT_DOWNLOADS)
+    try:
+        picked = _run_tk_picker("folder", title="Choose Download / Output Folder", initial_dir=initial)
+        return {"path": picked}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/pick-file")
+def api_pick_file(req: PickFileReq | None = None) -> dict[str, str]:
+    title = req.title if req else "Select Media File"
+    kind = req.kind if req else "media"
+    try:
+        picked = _run_tk_picker("file", title=title, initial_dir=str(DEFAULT_DOWNLOADS), kind=kind)
+        return {"path": picked}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.post("/api/info")

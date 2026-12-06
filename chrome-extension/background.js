@@ -21,6 +21,61 @@ const MEDIA_HOSTS = [
   "kick.com", "streamable.com", "vk.com", "vk.video", "linkedin.com"
 ];
 
+// Captured live network streams keyed by tabId -> Array<{ url, kind, seenAt }>
+const TAB_STREAMS = new Map();
+const ACTIVE_POLLERS = new Set();
+
+function classifyNetworkUrl(rawUrl) {
+  if (!rawUrl || !rawUrl.startsWith("http") || rawUrl.startsWith(BRIDGE_URL)) return null;
+  const lower = rawUrl.toLowerCase().split("#")[0];
+  const pathOnly = lower.split("?")[0];
+
+  // Skip obvious telemetry, images, fonts, or tiny HLS TS segments
+  if (/\.(ts|m4s|key|vtt|srt|jpg|jpeg|png|webp|gif|svg|css|js|woff2?)($|\?)/.test(pathOnly)) {
+    return null;
+  }
+  if (lower.includes("range=") && (lower.includes("googlevideo.com") || lower.includes("fbcdn.net"))) {
+    return null;
+  }
+
+  if (/\.m3u8($|\?)/.test(lower) || lower.includes("format=m3u8")) return "HLS";
+  if (/\.mpd($|\?)/.test(lower) || lower.includes("format=mpd")) return "DASH";
+  if (/\.mp4($|\?)/.test(pathOnly)) return "MP4";
+  if (/\.webm($|\?)/.test(pathOnly)) return "WEBM";
+  if (/\.(mp3|m4a|aac|flac|opus|ogg|wav)($|\?)/.test(pathOnly)) return "AUDIO";
+  if (lower.includes("video.twimg.com/") || (lower.includes("fbcdn.net/") && lower.includes(".mp4"))) return "CDN";
+  if (lower.includes("cdninstagram.com/") && (lower.includes(".mp4") || lower.includes("mime_type=video"))) return "IG-MP4";
+  if (lower.includes("tiktokcdn.com/") && lower.includes("mime_type=video")) return "TT-MP4";
+  return null;
+}
+
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (!details.tabId || details.tabId < 0) return;
+    const kind = classifyNetworkUrl(details.url);
+    if (!kind) return;
+
+    const list = TAB_STREAMS.get(details.tabId) || [];
+    const cleanKey = details.url.split("&bytestart=")[0];
+    if (list.some((item) => item.cleanKey === cleanKey)) return;
+
+    list.unshift({ url: details.url, cleanKey, kind, seenAt: Date.now() });
+    if (list.length > 25) list.length = 25;
+    TAB_STREAMS.set(details.tabId, list);
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "other"] }
+);
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading" && changeInfo.url) {
+    TAB_STREAMS.delete(tabId);
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  TAB_STREAMS.delete(tabId);
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
@@ -37,6 +92,16 @@ chrome.runtime.onInstalled.addListener(() => {
       id: "ms_dl_both",
       title: "Media Studio: Split Both (Video + Audio)",
       contexts: ["page", "link", "video"]
+    });
+    chrome.contextMenus.create({
+      id: "ms_add_batch",
+      title: "Media Studio: Queue URL in Batch",
+      contexts: ["page", "link", "video", "audio"]
+    });
+    chrome.contextMenus.create({
+      id: "ms_open_sidepanel",
+      title: "Media Studio: Open Side Panel Studio",
+      contexts: ["page"]
     });
   });
 });
@@ -104,18 +169,26 @@ function notify(title, message) {
   });
 }
 
-async function appendLocalHistory(items) {
+async function appendLocalHistory(items, jobId = "") {
   const data = await chrome.storage.local.get({ ms_history: [] });
-  const updated = [...items, ...data.ms_history].slice(0, 100);
+  const existing = data.ms_history || [];
+  const existingKeys = new Set(existing.map((e) => `${e.job_id || ""}|${e.path}`));
+  const fresh = items.filter((e) => !existingKeys.has(`${jobId}|${e.path}`)).map((e) => ({ ...e, job_id: jobId }));
+  if (!fresh.length) return;
+  const updated = [...fresh, ...existing].slice(0, 120);
   await chrome.storage.local.set({ ms_history: updated });
 }
 
-async function pollContextJob(jobId) {
+function pollJobInBackground(jobId, notifyOnFinish = true) {
+  if (!jobId || ACTIVE_POLLERS.has(jobId)) return;
+  ACTIVE_POLLERS.add(jobId);
+
   const timer = setInterval(async () => {
     try {
       const r = await fetch(`${BRIDGE_URL}/api/jobs/${jobId}`);
       if (!r.ok) {
         clearInterval(timer);
+        ACTIVE_POLLERS.delete(jobId);
         setBadge("", "#3b6ef6");
         return;
       }
@@ -124,6 +197,7 @@ async function pollContextJob(jobId) {
         setBadge(`${job.percent || 0}%`, "#3b6ef6");
       } else if (job.status === "done") {
         clearInterval(timer);
+        ACTIVE_POLLERS.delete(jobId);
         setBadge("OK", "#10b981");
         setTimeout(() => setBadge("", "#3b6ef6"), 4000);
         const now = new Date().toISOString().slice(0, 16).replace("T", " ");
@@ -133,24 +207,48 @@ async function pollContextJob(jobId) {
           title: job.title || "",
           created_at: now
         }));
-        if (entries.length) await appendLocalHistory(entries);
-        notify("Media Studio — Download Complete", `Saved: ${job.title || "Media"}`);
+        if (entries.length) await appendLocalHistory(entries, jobId);
+        if (notifyOnFinish) {
+          notify("Media Studio — Complete", `Saved: ${job.title || "Media"}`);
+        }
       } else if (job.status === "error") {
         clearInterval(timer);
+        ACTIVE_POLLERS.delete(jobId);
         setBadge("ERR", "#ef4444");
         setTimeout(() => setBadge("", "#3b6ef6"), 5000);
-        notify("Media Studio — Download Failed", job.error || "Unknown error");
+        if (notifyOnFinish) {
+          notify("Media Studio — Failed", job.error || "Unknown error");
+        }
       }
     } catch {
       clearInterval(timer);
+      ACTIVE_POLLERS.delete(jobId);
       setBadge("", "#3b6ef6");
     }
-  }, 800);
+  }, 850);
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === "ms_open_sidepanel") {
+    if (chrome.sidePanel && tab && tab.windowId) {
+      chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+    }
+    return;
+  }
+
   const targetUrl = info.srcUrl || info.linkUrl || info.pageUrl || (tab && tab.url) || "";
   if (!targetUrl.startsWith("http")) return;
+
+  if (info.menuItemId === "ms_add_batch") {
+    const cur = await chrome.storage.local.get({ ms_batch_urls: "" });
+    const lines = (cur.ms_batch_urls || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (!lines.includes(targetUrl)) lines.push(targetUrl);
+    await chrome.storage.local.set({ ms_batch_urls: lines.join("\n") });
+    setBadge("+1", "#7c3aed");
+    setTimeout(() => setBadge("", "#3b6ef6"), 2500);
+    notify("Media Studio — Added to Batch", targetUrl.slice(0, 80));
+    return;
+  }
 
   const mode = info.menuItemId === "ms_dl_audio"
     ? "audio"
@@ -186,13 +284,14 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       throw new Error(err.detail || `Bridge HTTP ${resp.status}`);
     }
     const { job_id } = await resp.json();
-    pollContextJob(job_id);
-  } catch (err) {
+    await chrome.storage.local.set({ ms_active_job_id: job_id });
+    pollJobInBackground(job_id, true);
+  } catch {
     setBadge("OFF", "#ef4444");
     setTimeout(() => setBadge("", "#3b6ef6"), 4000);
     notify(
       "Media Studio Bridge Offline",
-      "Start companion/start_bridge.bat (python bridge.py) to enable background downloads."
+      "Start chrome-extension/companion/start_bridge.bat to enable background downloads."
     );
   }
 });
@@ -201,6 +300,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "getCookiesForUrl") {
     exportNetscapeCookies(msg.url).then((cookiesTxt) => sendResponse({ cookiesTxt }));
     return true;
+  }
+  if (msg.type === "monitorJob") {
+    pollJobInBackground(msg.jobId, true);
+    sendResponse({ ok: true });
+    return false;
   }
   if (msg.type === "getMediaTabs") {
     chrome.tabs.query({}).then((tabs) => {
@@ -221,9 +325,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     });
     return true;
   }
+  if (msg.type === "getNetworkStreams") {
+    const list = (TAB_STREAMS.get(msg.tabId) || []).map(({ url, kind }) => ({ url, kind }));
+    sendResponse({ streams: list });
+    return false;
+  }
   if (msg.type === "sniffPageMedia") {
+    const netStreams = (TAB_STREAMS.get(msg.tabId) || []).map(({ url, kind }) => ({ url, kind }));
     chrome.scripting.executeScript({
-      target: { tabId: msg.tabId },
+      target: { tabId: msg.tabId, allFrames: true },
       func: () => {
         const found = [];
         const add = (u, kind) => {
@@ -232,14 +342,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           }
         };
         document.querySelectorAll("video, audio").forEach((el) => {
-          add(el.currentSrc || el.src, el.tagName.toLowerCase());
-          el.querySelectorAll("source").forEach((s) => add(s.src, el.tagName.toLowerCase()));
+          add(el.currentSrc || el.src, `DOM-${el.tagName.toLowerCase()}`);
+          el.querySelectorAll("source").forEach((s) => add(s.src, `DOM-${el.tagName.toLowerCase()}`));
+        });
+        document.querySelectorAll('meta[property="og:video"], meta[property="og:video:secure_url"]').forEach((m) => {
+          add(m.content, "OG-VIDEO");
         });
         return found.slice(0, 15);
       }
     }).then((results) => {
-      sendResponse({ media: (results && results[0] && results[0].result) || [] });
-    }).catch(() => sendResponse({ media: [] }));
+      const domMedia = [];
+      for (const frame of results || []) {
+        for (const item of (frame.result || [])) {
+          if (!domMedia.some((x) => x.url === item.url)) domMedia.push(item);
+        }
+      }
+      const merged = [...netStreams];
+      for (const item of domMedia) {
+        if (!merged.some((x) => x.url === item.url)) merged.push(item);
+      }
+      sendResponse({ media: merged.slice(0, 25) });
+    }).catch(() => sendResponse({ media: netStreams }));
     return true;
   }
 });
