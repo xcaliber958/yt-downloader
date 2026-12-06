@@ -762,8 +762,10 @@ def extract_audio_from_file(
     audio_format: AudioFormat = "mp3",
     bitrate: str = "192k",
     normalize_audio: bool = False,
+    start_time: str | None = None,
+    duration: str | None = None,
 ) -> Path:
-    """Extract the audio track from a local video or media file."""
+    """Extract the audio track (optionally trimmed/normalized) from a local media file."""
     src = Path(input_path)
     if not src.exists():
         raise FileNotFoundError(f"Input file not found: {src}")
@@ -777,7 +779,13 @@ def extract_audio_from_file(
     dst = Path(output_path) if output_path else src.with_suffix(f".{fmt}")
     dst.parent.mkdir(parents=True, exist_ok=True)
 
-    args = ["-i", str(src), "-vn"]
+    args: list[str] = []
+    if start_time:
+        args.extend(["-ss", start_time])
+    args.extend(["-i", str(src)])
+    if duration:
+        args.extend(["-t", duration])
+    args.append("-vn")
     if normalize_audio:
         args.extend(["-af", "loudnorm"])
     args.extend(AUDIO_CODEC_MAP[fmt])
@@ -1771,6 +1779,8 @@ class LocalExtractWorker(QThread):
                         audio_format=self.audio_format,
                         bitrate=self.bitrate,
                         normalize_audio=self.normalize_audio,
+                        start_time=self.start_time,
+                        duration=self.duration,
                     )
                 )
             elif self.action == "video":
@@ -2510,6 +2520,17 @@ class MainWindow(QMainWindow):
         self.sub_langs_input = QLineEdit("en")
         self.sub_langs_input.setFixedWidth(48)
         self.sub_langs_input.setPlaceholderText("en,es")
+        self.sub_langs_input.setEnabled(False)
+        self.subs_check.toggled.connect(
+            lambda: self.sub_langs_input.setEnabled(
+                self.subs_check.isChecked() or self.embed_subs_check.isChecked()
+            )
+        )
+        self.embed_subs_check.toggled.connect(
+            lambda: self.sub_langs_input.setEnabled(
+                self.subs_check.isChecked() or self.embed_subs_check.isChecked()
+            )
+        )
         self.rate_limit_combo = QComboBox()
         self.rate_limit_combo.addItems(["Unlimited", "10M", "5M", "2M", "1M", "500K"])
         self.rate_limit_combo.setFixedWidth(92)
@@ -2544,6 +2565,8 @@ class MainWindow(QMainWindow):
         self.playlist_items_input = QLineEdit()
         self.playlist_items_input.setPlaceholderText("1-5")
         self.playlist_items_input.setFixedWidth(64)
+        self.playlist_items_input.setEnabled(False)
+        self.playlist_check.toggled.connect(self.playlist_items_input.setEnabled)
         self.archive_check = QCheckBox("Archive")
         self.template_combo = QComboBox()
         for label, tmpl in FILENAME_TEMPLATES.items():
@@ -2652,11 +2675,14 @@ class MainWindow(QMainWindow):
         hdr_lbl.setObjectName("cardTitle")
         import_btn = QPushButton("Import .txt")
         import_btn.clicked.connect(self._import_batch_file)
+        clean_btn = QPushButton("Clean Links")
+        clean_btn.clicked.connect(self._clean_batch_links)
         clear_btn = QPushButton("Clear")
         clear_btn.clicked.connect(lambda: self.batch_urls_edit.clear())
         hdr_row.addWidget(hdr_lbl)
         hdr_row.addStretch()
         hdr_row.addWidget(import_btn)
+        hdr_row.addWidget(clean_btn)
         hdr_row.addWidget(clear_btn)
         box_layout.addLayout(hdr_row)
 
@@ -3034,8 +3060,8 @@ class MainWindow(QMainWindow):
         self.local_audio_fmt.setEnabled(uses_audio)
         self.local_bitrate.setEnabled(uses_audio)
         self.normalize_audio_check.setEnabled(action == "audio")
-        self.clip_start_input.setEnabled(is_video)
-        self.clip_duration_input.setEnabled(is_video)
+        self.clip_start_input.setEnabled(is_video or action == "audio")
+        self.clip_duration_input.setEnabled(is_video or action == "audio")
         self.keep_audio_check.setEnabled(is_video)
         self.thumb_ts_input.setEnabled(is_thumb)
         self.convert_container_combo.setEnabled(is_convert)
@@ -3226,6 +3252,14 @@ class MainWindow(QMainWindow):
         if chosen:
             text = Path(chosen).read_text(encoding="utf-8")
             self.batch_urls_edit.setPlainText(text)
+
+    def _clean_batch_links(self) -> None:
+        import re
+
+        found = re.findall(r"https?://[^\s\"'<>]+", self.batch_urls_edit.toPlainText())
+        unique = list(dict.fromkeys(found))
+        self.batch_urls_edit.setPlainText("\n".join(unique))
+        self.toast.show_message(f"Extracted {len(unique)} unique link(s)", 2400)
 
     def _set_busy(self, busy: bool, cancellable: bool = True) -> None:
         self.download_btn.setEnabled(not busy)

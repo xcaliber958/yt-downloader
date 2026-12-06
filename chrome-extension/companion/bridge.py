@@ -190,6 +190,14 @@ def _update_job(job_id: str, **kwargs: Any) -> None:
         if job:
             for k, v in kwargs.items():
                 setattr(job, k, v)
+        if len(_JOBS) > 60:
+            stale = [
+                jid for jid, j in _JOBS.items()
+                if jid != job_id and j.status in ("done", "error", "cancelled")
+            ]
+            for jid in stale[: max(0, len(_JOBS) - 60)]:
+                _JOBS.pop(jid, None)
+                _CANCEL_EVENTS.pop(jid, None)
 
 
 def _append_log(job_id: str, line: str) -> None:
@@ -368,6 +376,8 @@ def _run_extract(job_id: str, src_path: Path, out_dir: Path, req: ExtractPathReq
                 audio_format=req.audio_format,
                 bitrate=req.bitrate,
                 normalize_audio=req.normalize_audio,
+                start_time=req.start_time or None,
+                duration=req.duration or None,
             )
             produced.append(("Audio", p))
         elif req.action == "video":
@@ -389,7 +399,12 @@ def _run_extract(job_id: str, src_path: Path, out_dir: Path, req: ExtractPathReq
             )
             produced.append(("Converted", p))
         elif req.action == "merge":
-            audio_src = Path(req.merge_audio_path.strip().strip('"'))
+            raw_audio = req.merge_audio_path.strip().strip('"')
+            if not raw_audio:
+                raise ValueError("Please specify an audio track file to merge.")
+            audio_src = Path(raw_audio)
+            if not audio_src.is_file():
+                raise FileNotFoundError(f"Audio file not found: {audio_src}")
             p = core.merge_video_audio(src_path, audio_src, output_path=out_dir / f"{src_path.stem}_merged.mp4")
             produced.append(("Merged", p))
         elif req.action == "thumbnail":
@@ -413,12 +428,8 @@ def _run_extract(job_id: str, src_path: Path, out_dir: Path, req: ExtractPathReq
             _append_log(job_id, f"Created: {f['path']}")
         _update_job(job_id, status="done", percent=100, message="Completed", title=src_path.name, files=files)
     except Exception as exc:
-        if cancel_event.is_set() or "cancelled by user" in str(exc).lower():
-            _append_log(job_id, "Download cancelled by user.")
-            _update_job(job_id, status="cancelled", percent=0, message="Cancelled")
-        else:
-            _append_log(job_id, f"ERROR: {exc}")
-            _update_job(job_id, status="error", percent=0, message="Failed", error=str(exc))
+        _append_log(job_id, f"ERROR: {exc}")
+        _update_job(job_id, status="error", percent=0, message="Failed", error=str(exc))
 
 
 @app.get("/api/status")
@@ -488,8 +499,11 @@ def api_info(req: InfoReq) -> dict[str, Any]:
                 r = urllib.request.Request(info.thumbnail_url, headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(r, timeout=5) as resp:
                     raw = resp.read(2 * 1024 * 1024)
+                    mime = resp.headers.get_content_type() or "image/jpeg"
+                    if not mime.startswith("image/"):
+                        mime = "image/jpeg"
                     b64 = base64.b64encode(raw).decode("ascii")
-                    thumb_data_url = f"data:image/jpeg;base64,{b64}"
+                    thumb_data_url = f"data:{mime};base64,{b64}"
             except Exception:
                 thumb_data_url = ""
         payload = {

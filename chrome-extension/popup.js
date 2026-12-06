@@ -245,6 +245,12 @@ function syncModeControls() {
   $("sel-audio-bitrate").disabled = !usesAudio;
 }
 
+function syncExtraControls() {
+  const subsOn = $("chk-subs").checked || $("chk-embed-subs").checked;
+  $("inp-sub-langs").disabled = !subsOn;
+  $("inp-playlist-items").disabled = !$("chk-playlist").checked;
+}
+
 function syncLocalControls() {
   const a = selectedLocalAction;
   const usesAudio = a === "audio" || a === "split";
@@ -255,8 +261,8 @@ function syncLocalControls() {
   $("sel-local-audio").disabled = !usesAudio;
   $("sel-local-bitrate").disabled = !usesAudio;
   $("chk-loudnorm").disabled = a !== "audio";
-  $("inp-local-start").disabled = !isVideo;
-  $("inp-local-duration").disabled = !isVideo;
+  $("inp-local-start").disabled = !(isVideo || a === "audio");
+  $("inp-local-duration").disabled = !(isVideo || a === "audio");
   $("chk-keep-audio").disabled = !isVideo;
   $("inp-thumb-ts").disabled = !isThumb;
   $("sel-convert-fmt").disabled = !isConvert;
@@ -352,6 +358,7 @@ async function loadSettingsAndHistory() {
   cachedHistory = data.ms_history || [];
   renderHistory(cachedHistory);
   syncModeControls();
+  syncExtraControls();
   syncLocalControls();
 }
 
@@ -658,10 +665,11 @@ async function runSearch() {
   if (!query) return showToast("Type a search term first.");
   setStatus(-1, `Searching '${query}'...`);
   try {
+    const limit = parseInt($("sel-search-limit").value, 10) || 10;
     const resp = await fetch(`${BRIDGE_URL}/api/search`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, limit: 10 })
+      body: JSON.stringify({ query, limit })
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || "Search failed");
@@ -703,8 +711,22 @@ async function runSearch() {
           startDownload(hit.url, "audio");
         };
 
+        const qBtn = document.createElement("button");
+        qBtn.className = "btn mini-act";
+        qBtn.textContent = "+Q";
+        qBtn.title = "Add to Batch Queue";
+        qBtn.onclick = async (e) => {
+          e.stopPropagation();
+          const lines = ($("inp-batch-urls").value || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+          if (!lines.includes(hit.url)) lines.push(hit.url);
+          $("inp-batch-urls").value = lines.join("\n");
+          await persistBatchQueue();
+          showToast(`Queued (${lines.length} URLs)`);
+        };
+
         acts.appendChild(mp4Btn);
         acts.appendChild(mp3Btn);
+        acts.appendChild(qBtn);
         div.appendChild(txt);
         div.appendChild(acts);
 
@@ -1127,9 +1149,42 @@ async function init() {
     });
     const data = await r.json().catch(() => ({}));
     if (data.path) {
+      $("inp-local-file").value = "";
       $("inp-local-path").value = data.path;
       $("local-file-label").textContent = `Local Disk Path: ${data.path.split(/[\\/]/).pop()}`;
     }
+  };
+
+  $("chk-subs").onchange = syncExtraControls;
+  $("chk-embed-subs").onchange = syncExtraControls;
+  $("chk-playlist").onchange = syncExtraControls;
+
+  $("btn-reset-prefs").onclick = async () => {
+    selectedMode = "video";
+    document.querySelectorAll("#dl-mode-grid .mode-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.mode === "video");
+    });
+    $("sel-quality").value = "best";
+    $("sel-container").value = "mp4";
+    $("sel-audio-fmt").value = "mp3";
+    $("sel-audio-bitrate").value = "192";
+    $("sel-rate-limit").value = "Unlimited";
+    $("chk-subs").checked = false;
+    $("chk-embed-subs").checked = false;
+    $("inp-sub-langs").value = "en";
+    $("chk-metadata").checked = true;
+    $("chk-embed-thumb").checked = false;
+    $("chk-save-thumb").checked = false;
+    $("chk-sponsorblock").checked = false;
+    $("chk-impersonate").checked = false;
+    $("chk-playlist").checked = false;
+    $("inp-playlist-items").value = "";
+    $("chk-archive").checked = false;
+    $("chk-chrome-cookies").checked = true;
+    syncModeControls();
+    syncExtraControls();
+    await saveSettings();
+    showToast("Options reset to defaults");
   };
 
   $("btn-browse-merge-audio").onclick = async () => {
@@ -1172,6 +1227,20 @@ async function init() {
 
   // Batch
   $("inp-batch-urls").addEventListener("input", persistBatchQueue);
+  $("btn-paste-batch").onclick = async () => {
+    try {
+      const clip = (await navigator.clipboard.readText() || "").trim();
+      const found = clip.match(/https?:\/\/[^\s"'<>]+/g) || [];
+      if (!found.length) return showToast("No HTTP links found in clipboard.");
+      const existing = ($("inp-batch-urls").value || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      const merged = [...new Set([...existing, ...found])];
+      $("inp-batch-urls").value = merged.join("\n");
+      await persistBatchQueue();
+      showToast(`Pasted ${found.length} link(s) (${merged.length} total)`);
+    } catch {
+      showToast("Paste directly into the queue box (Ctrl+V)");
+    }
+  };
   $("btn-grab-tabs").onclick = () => {
     chrome.runtime.sendMessage({ type: "getMediaTabs" }, async (resp) => {
       const urls = (resp && resp.urls) || [];
@@ -1219,6 +1288,12 @@ async function init() {
 
   // Exports & Logs
   $("inp-history-filter").addEventListener("input", (e) => renderHistory(cachedHistory, e.target.value));
+  $("btn-copy-log").onclick = () => {
+    const txt = $("log-box").textContent || "";
+    if (!txt) return showToast("Log is empty.");
+    navigator.clipboard.writeText(txt);
+    showToast("Execution log copied");
+  };
   $("btn-clear-history").onclick = async () => {
     await chrome.storage.local.set({ ms_history: [] });
     cachedHistory = [];

@@ -169,7 +169,10 @@
           </div>
 
           <div class="card">
-            <div class="card-hdr"><span>Destination &amp; Extras</span></div>
+            <div class="card-hdr">
+              <span>Destination &amp; Extras</span>
+              <button id="btn-reset-prefs" class="btn mini-act" title="Reset options to defaults">Reset</button>
+            </div>
             <label class="field-label">Save Folder</label>
             <div class="row">
               <input type="text" id="inp-output-dir" placeholder="Default downloads folder" />
@@ -231,6 +234,11 @@
         <div class="card">
           <div class="row">
             <input type="text" id="inp-search" placeholder="Search YouTube by song or video title..." />
+            <select id="sel-search-limit" class="mini-input" title="Number of search results">
+              <option value="10" selected>10</option>
+              <option value="20">20</option>
+              <option value="30">30</option>
+            </select>
             <button id="btn-search" class="primary">Search</button>
           </div>
         </div>
@@ -254,6 +262,7 @@
           <div class="card-hdr">
             <span>URL Queue <span id="batch-count-pill" class="badge">0 URLs</span></span>
             <div class="row-compact">
+              <button id="btn-paste-batch" class="btn" title="Append URLs from clipboard">Paste</button>
               <button id="btn-grab-tabs" class="btn" title="Add all open YouTube/IG/FB/TikTok/X tabs">Grab Media Tabs</button>
               <button id="btn-clean-batch" class="btn" title="Extract unique HTTP/HTTPS links and deduplicate">Clean Links</button>
               <button id="btn-clear-batch" class="btn">Clear</button>
@@ -360,9 +369,12 @@
                 </select>
                 <select id="sel-convert-height" disabled>
                   <option value="">Orig</option>
+                  <option value="2160">2160p (4K)</option>
+                  <option value="1440">1440p</option>
                   <option value="1080">1080p</option>
                   <option value="720">720p</option>
                   <option value="480">480p</option>
+                  <option value="360">360p</option>
                 </select>
               </div>
             </div>
@@ -402,7 +414,10 @@
           </div>
         </div>
         <div class="card">
-          <div class="card-hdr"><span>Execution Log</span></div>
+          <div class="card-hdr">
+            <span>Execution Log</span>
+            <button id="btn-copy-log" class="btn mini-act" title="Copy execution log">Copy Log</button>
+          </div>
           <pre id="log-box" class="log-box"></pre>
         </div>
       </section>

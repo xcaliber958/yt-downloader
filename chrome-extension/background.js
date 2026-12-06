@@ -240,6 +240,7 @@ function pollJobInBackground(jobId, notifyOnFinish = true) {
       } else if (job.status === "done") {
         clearInterval(timer);
         ACTIVE_POLLERS.delete(jobId);
+        chrome.storage.local.remove("ms_active_job_id");
         setBadge("OK", "#10b981");
         setTimeout(() => setBadge("", "#3b6ef6"), 4000);
         const now = new Date().toISOString().slice(0, 16).replace("T", " ");
@@ -256,11 +257,13 @@ function pollJobInBackground(jobId, notifyOnFinish = true) {
       } else if (job.status === "cancelled") {
         clearInterval(timer);
         ACTIVE_POLLERS.delete(jobId);
+        chrome.storage.local.remove("ms_active_job_id");
         setBadge("STOP", "#64748b");
         setTimeout(() => setBadge("", "#3b6ef6"), 2500);
       } else if (job.status === "error") {
         clearInterval(timer);
         ACTIVE_POLLERS.delete(jobId);
+        chrome.storage.local.remove("ms_active_job_id");
         setBadge("ERR", "#ef4444");
         setTimeout(() => setBadge("", "#3b6ef6"), 5000);
         if (notifyOnFinish) {
@@ -322,7 +325,17 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         audio_bitrate: s.audio_bitrate || "192",
         output_dir: s.output_dir || "",
         cookies_txt: cookiesTxt,
+        allow_playlist: Boolean(s.allow_playlist),
+        download_subtitles: Boolean(s.download_subtitles),
+        subtitle_langs: s.subtitle_langs || "en",
+        embed_subtitles: Boolean(s.embed_subtitles),
+        embed_thumbnail: Boolean(s.embed_thumbnail),
         embed_metadata: s.embed_metadata !== false,
+        download_thumbnail: Boolean(s.save_thumbnail),
+        skip_archive: Boolean(s.skip_archive),
+        rate_limit: s.rate_limit || null,
+        impersonate: s.impersonate ? "chrome" : null,
+        filename_template: s.filename_template || "%(title).120B [%(id)s].%(ext)s",
         sponsorblock_remove: Boolean(s.sponsorblock)
       })
     });
