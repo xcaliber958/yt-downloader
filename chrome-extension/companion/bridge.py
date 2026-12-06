@@ -6,6 +6,7 @@ import base64
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,7 @@ class JobState:
     status: str = "queued"
     percent: int = 0
     message: str = "Queued"
+    url: str = ""
     platform: str = ""
     title: str = ""
     output_dir: str = ""
@@ -549,7 +551,12 @@ def api_download(req: DownloadReq) -> dict[str, str]:
         raise HTTPException(status_code=400, detail="URL cannot be empty.")
     job_id = uuid.uuid4().hex[:12]
     with _JOBS_LOCK:
-        _JOBS[job_id] = JobState(job_id=job_id, kind="download", platform=core.detect_platform(req.url))
+        _JOBS[job_id] = JobState(
+            job_id=job_id,
+            kind="download",
+            url=req.url,
+            platform=core.detect_platform(req.url),
+        )
         _CANCEL_EVENTS[job_id] = threading.Event()
     threading.Thread(target=_run_download, args=(job_id, req), daemon=True).start()
     return {"job_id": job_id}
@@ -682,6 +689,15 @@ def api_stream_media(path: str) -> FileResponse:
     return FileResponse(str(target))
 
 
+def _is_port_in_use(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex((host, port)) == 0
+
+
 if __name__ == "__main__":
-    print(f"Media Studio PRO Bridge listening on http://127.0.0.1:{BRIDGE_PORT}")
-    uvicorn.run(app, host="127.0.0.1", port=BRIDGE_PORT, log_level="warning")
+    if _is_port_in_use("127.0.0.1", BRIDGE_PORT):
+        print(f"Media Studio PRO Bridge is already running on http://127.0.0.1:{BRIDGE_PORT}")
+    else:
+        print(f"Media Studio PRO Bridge listening on http://127.0.0.1:{BRIDGE_PORT}")
+        uvicorn.run(app, host="127.0.0.1", port=BRIDGE_PORT, log_level="warning")

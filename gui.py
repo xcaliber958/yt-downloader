@@ -2652,9 +2652,10 @@ class MainWindow(QMainWindow):
         res_card.setObjectName("card")
         res_layout = QVBoxLayout(res_card)
         res_layout.setContentsMargins(14, 12, 14, 12)
-        res_hdr = QLabel("Search Results (Select an item below)")
+        res_hdr = QLabel("Search Results (Double-click to load)")
         res_hdr.setObjectName("cardTitle")
         self.search_list = QListWidget()
+        self.search_list.itemDoubleClicked.connect(lambda _item: self._send_search_to_download())
         res_layout.addWidget(res_hdr)
         res_layout.addWidget(self.search_list)
         layout.addWidget(res_card, stretch=1)
@@ -3520,6 +3521,7 @@ class MainWindow(QMainWindow):
         worker = SearchWorker(query, limit=10)
         worker.succeeded.connect(self._on_search_done)
         worker.failed.connect(self._on_search_failed)
+        worker.finished.connect(worker.deleteLater)
         self._aux_worker = worker
         worker.start()
 

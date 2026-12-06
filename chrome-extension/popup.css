@@ -341,6 +341,9 @@ input:disabled, select:disabled { opacity: .5; cursor: not-allowed; background: 
 .primary:disabled { opacity: .55; cursor: not-allowed; transform: none; }
 
 .cta-row { display: flex; justify-content: flex-end; margin-top: 4px; }
+.section-hdr { display: flex; justify-content: space-between; align-items: center; margin: 2px 0 6px; }
+.mb-0 { margin-bottom: 0 !important; }
+.compact-cta { padding: 5px 14px; font-size: 12px; border-radius: 8px; }
 .gap-8 { gap: 8px; }
 .mt-6 { margin-top: 6px; }
 .mt-8 { margin-top: 8px; }

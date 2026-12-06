@@ -247,6 +247,7 @@ function pollJobInBackground(jobId, notifyOnFinish = true) {
         const entries = (job.files || []).map((f) => ({
           label: f.label,
           path: f.path,
+          url: job.url || "",
           title: job.title || "",
           created_at: now
         }));

@@ -442,6 +442,21 @@ function renderHistory(items, filterText = "") {
       });
     };
 
+    if (entry.url) {
+      const reloadBtn = document.createElement("button");
+      reloadBtn.className = "btn mini-act";
+      reloadBtn.textContent = "↻";
+      reloadBtn.title = "Load original URL back in Download tab";
+      reloadBtn.onclick = (e) => {
+        e.stopPropagation();
+        $("url-input").value = entry.url;
+        updateBadge(entry.url);
+        switchPage("download");
+        fetchInfo(true);
+      };
+      btns.appendChild(reloadBtn);
+    }
+
     btns.appendChild(copyBtn);
     btns.appendChild(playBtn);
     btns.appendChild(folderBtn);
@@ -666,6 +681,7 @@ function pollJob(jobId) {
           const entries = (job.files || []).map((f) => ({
             label: f.label,
             path: f.path,
+            url: job.url || "",
             title: job.title || "",
             created_at: now
           }));
