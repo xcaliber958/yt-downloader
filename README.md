@@ -1,6 +1,6 @@
-# Media Studio — Multi-Platform Video Downloader & Extractor
+# Media Studio — Single-File PyQt6 Media Downloader & Extractor
 
-Download videos, Reels, clips, playlists, subtitles, and audio from **YouTube, Instagram, Facebook, TikTok, X/Twitter, Reddit, Vimeo, Twitch, SoundCloud, Pinterest, Threads, Bilibili, LinkedIn, Snapchat, Rumble, Kick, Streamable, VK**, and **1,750+ sites** via `yt-dlp` and `ffmpeg` (auto-detected from `PATH` or bundled `imageio-ffmpeg`).
+All-in-one desktop GUI (`gui.py`) to download videos, Reels, clips, playlists, subtitles, and audio from **YouTube, Instagram, Facebook, TikTok, X/Twitter, Reddit, Vimeo, Twitch, SoundCloud, Pinterest, Threads, Bilibili, LinkedIn, Snapchat, Rumble, Kick, Streamable, VK**, and **1,750+ sites** via `yt-dlp` and `ffmpeg` (auto-detected from `PATH` or bundled `imageio-ffmpeg`).
 
 ## Screenshots
 
@@ -25,50 +25,19 @@ Download videos, Reels, clips, playlists, subtitles, and audio from **YouTube, I
 | **SoundCloud** | `soundcloud.com`, `on.soundcloud.com/...`, `snd.sc/...` |
 | **Pinterest / Dailymotion / Other** | `pin.it/...`, `dai.ly/...`, `b23.tv/...`, `lnkd.in/...`, `t.snapchat.com/...`, `clips.twitch.tv`, `player.vimeo.com`, `vk.video`, `rumble.com`, `kick.com`, `streamable.com` |
 
-## Setup
+## Setup & Launch
 
 ```powershell
 pip install -r requirements.txt
-```
-
-## Desktop GUI (PyQt6)
-
-```bat
 python gui.py
 ```
 
-Highlights:
+## Features
+
+- **Single-File Architecture**: Everything lives in `gui.py` (engine, persistence, and PyQt6 UI) — ready to package into a standalone `.exe` with PyInstaller (`pyinstaller --onefile --windowed --icon=assets/app_icon.ico gui.py`).
 - **Download URL**: Auto-inspects pasted/dropped URLs, live platform badge & thumbnail preview, exact stream format selector, `Full Video` / `Audio Only` / `Video Only` / `Split Both`, `MP4`/`MKV`/`WEBM`, clip range download, subtitles, SponsorBlock, browser/file cookies, speed limit, `Anti-403` Chrome impersonation, filename templates, and clipboard URL auto-paste.
-- **Search YouTube**: Search by keyword and download Video, Audio, or Split Both.
+- **Search YouTube**: Search by keyword, double-click to inspect, or download Video, Audio, or Split Both directly.
 - **Batch Queue**: Sequential or parallel downloads from multi-line URL lists or `.txt` files.
-- **Local Extractor**: Drag & drop a local video to extract audio (with optional `loudnorm`), mute/trim clips, split audio + video, convert/resize (`mp4`/`mkv`/`webm`), merge separate video + audio tracks, or capture `.jpg` thumbnails.
-- **Activity & Exports**: Persistent settings & export history saved in `~/.media_studio/`.
-
-## CLI Examples
-
-```powershell
-# Inspect available formats and metadata
-python main.py info "https://youtu.be/dQw4w9WgXcQ"
-
-# List supported platforms (e.g. facebook, tiktok)
-python main.py platforms --filter facebook
-
-# Download Facebook / Instagram / TikTok / YouTube short links
-python main.py download "https://fb.watch/EXAMPLE/" --quality 1080
-python main.py download "https://vm.tiktok.com/EXAMPLE/" --mode both
-python main.py download "https://youtu.be/VIDEO_ID" --clip-start 00:00:30 --clip-end 00:01:00 --sponsorblock
-
-# Search YouTube and download top hit as MP3
-python main.py search "lofi chill beats" --download-first --mode audio --audio-format mp3
-
-# Batch download from urls.txt
-python main.py batch --file urls.txt --workers 2 --mode both
-
-# Local FFmpeg operations
-python main.py extract-audio "downloads/video.mp4" --format mp3 --normalize
-python main.py extract-video "downloads/video.mp4" --start 00:00:05 --duration 00:00:15 --keep-audio
-python main.py convert "downloads/video.webm" --to mp4 --max-height 720
-python main.py merge "downloads/video_only.mp4" "downloads/audio.mp3"
-python main.py split "downloads/video.mp4" --audio-format wav
-python main.py thumbnail "downloads/video.mp4" --at 00:00:02
-```
+- **Local Extractor**: Drag & drop a local video (or web URL) onto the window to extract audio (with optional `loudnorm`), mute/trim clips, split audio + video, convert/resize (`mp4`/`mkv`/`webm`), merge separate video + audio tracks, or capture `.jpg` thumbnails.
+- **Activity & Exports**: Persistent settings & export history saved in `~/.media_studio/`, with 1-click **Open Folder**, **Play / Open File**, and **Copy Path**.
+- **Shortcuts**: `Ctrl+1`–`Ctrl+5` to switch pages, `Ctrl+Enter` to start the active operation.
