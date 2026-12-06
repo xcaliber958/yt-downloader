@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Media Studio PRO — Multi-Platform Downloader",
+  "version": "2.0.0",
+  "description": "Download videos, Reels, clips, playlists & audio from YouTube, Instagram, Facebook, TikTok, X & 1750+ sites with FFmpeg extraction.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Media Studio PRO",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "storage",
+    "cookies",
+    "contextMenus",
+    "notifications",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>",
+    "http://127.0.0.1/*"
+  ]
+}

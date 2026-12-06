@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Media Studio PRO</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Custom Studio Header -->
+    <header class="title-bar">
+      <div class="brand-left">
+        <img src="icons/icon32.png" alt="Media Studio" class="brand-icon" />
+        <span class="brand-name">Media Studio</span>
+        <span class="pro-pill">PRO</span>
+      </div>
+      <div class="header-right">
+        <span id="bridge-pill" class="bridge-pill offline" title="Companion bridge status">● Bridge Offline</span>
+        <button id="btn-sites" class="icon-btn" title="Browse Supported Sites (1750+)">Sites</button>
+        <button id="btn-popout" class="icon-btn" title="Open in Pop-out Studio Window">↗</button>
+      </div>
+    </header>
+
+    <!-- Navigation Rail / Tabs -->
+    <nav class="nav-rail">
+      <button class="nav-btn active" data-page="download">Download URL</button>
+      <button class="nav-btn" data-page="search">Search YT</button>
+      <button class="nav-btn" data-page="batch">Batch Queue</button>
+      <button class="nav-btn" data-page="local">Extractor</button>
+      <button class="nav-btn" data-page="exports">Exports</button>
+    </nav>
+
+    <!-- Main Scrollable Content -->
+    <main class="content">
+      <!-- PAGE 1: DOWNLOAD -->
+      <section id="page-download" class="page active">
+        <div class="card">
+          <div class="card-hdr">
+            <span>Media URL</span>
+            <div class="row-compact">
+              <label class="tiny-check" title="Send live decrypted Chrome cookies automatically for private/gated videos">
+                <input type="checkbox" id="chk-chrome-cookies" checked /> Live Chrome Cookies
+              </label>
+              <span id="platform-badge" class="badge">Waiting</span>
+            </div>
+          </div>
+          <div class="row">
+            <input type="text" id="url-input" placeholder="YouTube, Instagram, fb.watch, TikTok, X, Reddit, 1750+ sites..." />
+            <button id="btn-use-tab" class="btn" title="Grab active tab URL">Tab</button>
+            <button id="btn-sniff" class="btn" title="Detect HTML5 video/audio elements on active page">Sniff</button>
+            <button id="btn-fetch-info" class="btn">Info</button>
+          </div>
+
+          <div id="info-preview" class="info-preview hidden">
+            <img id="info-thumb" alt="Thumbnail" class="info-thumb hidden" />
+            <div class="info-meta">
+              <div id="info-title" class="info-title"></div>
+              <div id="info-sub" class="info-sub"></div>
+            </div>
+          </div>
+
+          <div id="sniff-box" class="sniff-box hidden"></div>
+        </div>
+
+        <div class="field-label">Output Mode</div>
+        <div class="mode-grid-4" id="dl-mode-grid">
+          <button class="mode-card active" data-mode="video"><strong>Full Video</strong><span>Video + Audio</span></button>
+          <button class="mode-card" data-mode="audio"><strong>Audio Only</strong><span>MP3 / WAV / FLAC</span></button>
+          <button class="mode-card" data-mode="video-only"><strong>Video Only</strong><span>Muted Video</span></button>
+          <button class="mode-card" data-mode="both"><strong>Split Both</strong><span>Video + Audio + Muted</span></button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-hdr"><span>Quality &amp; Formats</span></div>
+            <div class="grid-2-tight">
+              <div>
+                <label class="field-label">Max Resolution</label>
+                <select id="sel-quality">
+                  <option value="best">Best</option>
+                  <option value="2160">2160p (4K)</option>
+                  <option value="1440">1440p</option>
+                  <option value="1080">1080p</option>
+                  <option value="720">720p</option>
+                  <option value="480">480p</option>
+                  <option value="360">360p</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label">Container</label>
+                <select id="sel-container">
+                  <option value="mp4">mp4</option>
+                  <option value="mkv">mkv</option>
+                  <option value="webm">webm</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="field-label mt-6">Exact Stream Format</label>
+            <select id="sel-format-id">
+              <option value="">Auto (Recommended)</option>
+            </select>
+
+            <div class="grid-2-tight mt-6">
+              <div>
+                <label class="field-label">Audio Format</label>
+                <select id="sel-audio-fmt" disabled>
+                  <option value="mp3">mp3</option>
+                  <option value="m4a">m4a</option>
+                  <option value="wav">wav</option>
+                  <option value="flac">flac</option>
+                  <option value="opus">opus</option>
+                  <option value="aac">aac</option>
+                  <option value="ogg">ogg</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label">Bitrate (kbps)</label>
+                <select id="sel-audio-bitrate" disabled>
+                  <option value="128">128</option>
+                  <option value="192" selected>192</option>
+                  <option value="256">256</option>
+                  <option value="320">320</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="field-label mt-6">Clip Range (Optional)</label>
+            <div class="row">
+              <input type="text" id="inp-clip-start" placeholder="Start (00:00:30)" />
+              <input type="text" id="inp-clip-end" placeholder="End (00:01:00)" />
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hdr"><span>Destination &amp; Extras</span></div>
+            <label class="field-label">Save Folder</label>
+            <input type="text" id="inp-output-dir" placeholder="Default downloads folder" />
+
+            <div class="grid-2-tight mt-6">
+              <div>
+                <label class="field-label">Speed Limit</label>
+                <select id="sel-rate-limit">
+                  <option value="Unlimited">Unlimited</option>
+                  <option value="10M">10M</option>
+                  <option value="5M">5M</option>
+                  <option value="2M">2M</option>
+                  <option value="1M">1M</option>
+                  <option value="500K">500K</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label">Filename Template</label>
+                <select id="sel-template">
+                  <option value="%(title).120B [%(id)s].%(ext)s">Title + ID</option>
+                  <option value="%(uploader).60B - %(title).100B [%(id)s].%(ext)s">Uploader - Title</option>
+                  <option value="%(playlist_index|00)s - %(title).100B [%(id)s].%(ext)s">Playlist Index - Title</option>
+                  <option value="%(title).140B.%(ext)s">Title Only</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="checks-wrap mt-8">
+              <label class="tiny-check"><input type="checkbox" id="chk-subs" /> Subtitles</label>
+              <label class="tiny-check"><input type="checkbox" id="chk-embed-subs" /> Embed Subs</label>
+              <input type="text" id="inp-sub-langs" value="en" class="mini-input" title="Subtitle languages" />
+            </div>
+
+            <div class="checks-wrap mt-6">
+              <label class="tiny-check"><input type="checkbox" id="chk-metadata" checked /> Metadata</label>
+              <label class="tiny-check"><input type="checkbox" id="chk-embed-thumb" /> Cover</label>
+              <label class="tiny-check"><input type="checkbox" id="chk-save-thumb" /> Thumb</label>
+              <label class="tiny-check"><input type="checkbox" id="chk-sponsorblock" /> SponsorBlock</label>
+              <label class="tiny-check"><input type="checkbox" id="chk-impersonate" /> Anti-403</label>
+            </div>
+
+            <div class="checks-wrap mt-6">
+              <label class="tiny-check"><input type="checkbox" id="chk-playlist" /> Playlist</label>
+              <input type="text" id="inp-playlist-items" placeholder="1-5" class="mini-input" />
+              <label class="tiny-check"><input type="checkbox" id="chk-archive" /> Archive</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="cta-row">
+          <button id="btn-start-download" class="primary">Start Download</button>
+        </div>
+      </section>
+
+      <!-- PAGE 2: SEARCH YOUTUBE -->
+      <section id="page-search" class="page">
+        <div class="card">
+          <div class="row">
+            <input type="text" id="inp-search" placeholder="Search YouTube by song or video title..." />
+            <button id="btn-search" class="primary">Search</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hdr"><span>Results (Double-click to load)</span></div>
+          <div id="search-results" class="list-box">
+            <div class="empty-hint">Type a query above to search YouTube.</div>
+          </div>
+        </div>
+        <div class="cta-row gap-8">
+          <button id="btn-search-load" class="btn">Load in Download Tab</button>
+          <button id="btn-search-video" class="btn">Download MP4</button>
+          <button id="btn-search-audio" class="btn">Download MP3</button>
+          <button id="btn-search-both" class="primary">Split Both</button>
+        </div>
+      </section>
+
+      <!-- PAGE 3: BATCH QUEUE -->
+      <section id="page-batch" class="page">
+        <div class="card">
+          <div class="card-hdr">
+            <span>URL Queue (one per line)</span>
+            <div class="row-compact">
+              <button id="btn-grab-tabs" class="btn" title="Add all open YouTube/IG/FB/TikTok/X tabs">Grab Media Tabs</button>
+              <button id="btn-clear-batch" class="btn">Clear</button>
+            </div>
+          </div>
+          <textarea id="inp-batch-urls" rows="7" placeholder="https://youtu.be/...&#10;https://instagr.am/reel/...&#10;https://fb.watch/...&#10;https://vm.tiktok.com/..."></textarea>
+        </div>
+        <div class="card">
+          <div class="grid-4-tight">
+            <div>
+              <label class="field-label">Mode</label>
+              <select id="sel-batch-mode">
+                <option value="video">video</option>
+                <option value="audio">audio</option>
+                <option value="video-only">video-only</option>
+                <option value="both">both</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Quality</label>
+              <select id="sel-batch-quality">
+                <option value="best">best</option>
+                <option value="1080">1080</option>
+                <option value="720">720</option>
+                <option value="480">480</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Audio</label>
+              <select id="sel-batch-audio">
+                <option value="mp3">mp3</option>
+                <option value="m4a">m4a</option>
+                <option value="wav">wav</option>
+                <option value="flac">flac</option>
+                <option value="opus">opus</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Workers</label>
+              <select id="sel-batch-workers">
+                <option value="1">1 (Seq)</option>
+                <option value="2">2 (Parallel)</option>
+                <option value="3">3 (Parallel)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="cta-row">
+          <button id="btn-start-batch" class="primary">Download All URLs</button>
+        </div>
+      </section>
+
+      <!-- PAGE 4: LOCAL EXTRACTOR -->
+      <section id="page-local" class="page">
+        <div class="card drop-card">
+          <div class="card-hdr"><span id="local-file-label">Pick a video file or paste a local file path</span></div>
+          <div class="row">
+            <input type="text" id="inp-local-path" placeholder="D:\path\to\video.mp4 (or choose file ->)" />
+            <input type="file" id="inp-local-file" accept="video/*,audio/*" hidden />
+            <button id="btn-pick-local" class="btn">Choose File</button>
+          </div>
+        </div>
+
+        <div class="mode-grid-3" id="local-op-grid">
+          <button class="mode-card active" data-action="audio"><strong>Extract Audio</strong><span>MP3 / WAV / Loudnorm</span></button>
+          <button class="mode-card" data-action="video"><strong>Video Only / Clip</strong><span>Mute or Trim</span></button>
+          <button class="mode-card" data-action="split"><strong>Split Both</strong><span>Audio + Muted</span></button>
+          <button class="mode-card" data-action="convert"><strong>Convert / Resize</strong><span>MP4 / MKV / WEBM</span></button>
+          <button class="mode-card" data-action="merge"><strong>Merge Tracks</strong><span>Video + Audio</span></button>
+          <button class="mode-card" data-action="thumbnail"><strong>Thumbnail</strong><span>.JPG Frame</span></button>
+        </div>
+
+        <div class="card">
+          <div class="grid-3-tight">
+            <div>
+              <label class="field-label">Audio Format</label>
+              <select id="sel-local-audio">
+                <option value="mp3">mp3</option>
+                <option value="m4a">m4a</option>
+                <option value="wav">wav</option>
+                <option value="flac">flac</option>
+                <option value="opus">opus</option>
+                <option value="aac">aac</option>
+                <option value="ogg">ogg</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Bitrate</label>
+              <select id="sel-local-bitrate">
+                <option value="128k">128k</option>
+                <option value="192k" selected>192k</option>
+                <option value="256k">256k</option>
+                <option value="320k">320k</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Convert / Scale</label>
+              <div class="row">
+                <select id="sel-convert-fmt" disabled>
+                  <option value="mp4">mp4</option>
+                  <option value="mkv">mkv</option>
+                  <option value="webm">webm</option>
+                </select>
+                <select id="sel-convert-height" disabled>
+                  <option value="">Orig</option>
+                  <option value="1080">1080p</option>
+                  <option value="720">720p</option>
+                  <option value="480">480p</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="checks-wrap mt-8">
+            <label class="tiny-check"><input type="checkbox" id="chk-loudnorm" /> Loudnorm</label>
+            <input type="text" id="inp-local-start" placeholder="Start (00:00:05)" class="flex-1" disabled />
+            <input type="text" id="inp-local-duration" placeholder="Duration (00:00:15)" class="flex-1" disabled />
+            <label class="tiny-check"><input type="checkbox" id="chk-keep-audio" disabled /> Keep audio</label>
+            <input type="text" id="inp-thumb-ts" value="00:00:01" class="mini-input" title="Thumbnail timestamp" disabled />
+          </div>
+
+          <div class="row mt-8">
+            <input type="text" id="inp-merge-audio" placeholder="Path to audio track to merge (.mp3/.m4a/.wav)..." disabled />
+          </div>
+        </div>
+
+        <div class="cta-row">
+          <button id="btn-start-extract" class="primary">Run Extraction</button>
+        </div>
+      </section>
+
+      <!-- PAGE 5: EXPORTS & LOGS -->
+      <section id="page-exports" class="page">
+        <div class="card">
+          <div class="card-hdr">
+            <span>Exported Files History</span>
+            <button id="btn-clear-history" class="btn">Clear</button>
+          </div>
+          <div id="exports-list" class="list-box">
+            <div class="empty-hint">No exports yet.</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hdr"><span>Execution Log</span></div>
+          <pre id="log-box" class="log-box"></pre>
+        </div>
+      </section>
+    </main>
+
+    <!-- Floating Toast -->
+    <div id="toast" class="toast hidden">
+      <span id="toast-text"></span>
+      <button id="toast-action" class="toast-btn">Open Folder</button>
+    </div>
+
+    <!-- Supported Sites Modal -->
+    <div id="sites-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="card-hdr">
+          <span id="sites-title">Supported Platforms</span>
+          <button id="btn-close-sites" class="icon-btn">✕</button>
+        </div>
+        <input type="text" id="inp-sites-filter" placeholder="Filter sites (facebook, instagram, tiktok, vimeo...)..." />
+        <div id="sites-list" class="list-box mt-8"></div>
+      </div>
+    </div>
+
+    <!-- Footer Dock -->
+    <footer class="footer-dock">
+      <div class="footer-top">
+        <span id="status-text" class="status-text">Ready</span>
+        <div class="row-compact">
+          <button id="btn-cancel" class="btn danger hidden">Cancel</button>
+          <button id="btn-open-folder" class="btn">Open Folder</button>
+        </div>
+      </div>
+      <div class="progress-row">
+        <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+        <span id="percent-pill" class="percent-pill">0%</span>
+      </div>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

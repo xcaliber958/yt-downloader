@@ -32,6 +32,22 @@ pip install -r requirements.txt
 python gui.py
 ```
 
+## Chrome Extension (MV3)
+
+A full Chrome addon version lives in `chrome-extension/` with the same dark obsidian/blue-violet studio UI, backed by a lightweight local FastAPI bridge (`chrome-extension/companion/bridge.py`) that connects Chrome directly to `gui.py` (`yt-dlp` + bundled FFmpeg).
+
+1. Start the local bridge (`127.0.0.1:17420`):
+   ```powershell
+   chrome-extension\companion\start_bridge.bat
+   ```
+2. Open `chrome://extensions` in Chrome, enable **Developer mode**, click **Load unpacked**, and select the `chrome-extension/` folder.
+3. Extra browser powers included in the extension:
+   - **Live Chrome Cookie Sync**: Streams decrypted cookies for the active site via `chrome.cookies` so login-protected or age-gated media downloads work without touching Chrome's locked SQLite DB.
+   - **Page Media & Stream Sniffer**: Scans active tab `<video>` / `<audio>` tags and embedded player frames.
+   - **Right-Click Context Menus**: Quick-download any page or link as MP4, MP3 Audio, or Split Video + Audio.
+   - **Grab All Media Tabs**: One-click batch import of open YouTube, Instagram, Facebook, TikTok, X, Reddit, Vimeo, and Twitch tabs.
+   - **Pop-Out Studio Window**: Expand the compact extension popup into a dedicated resizable desktop studio window.
+
 ## Features
 
 - **Single-File Architecture**: Everything lives in `gui.py` (engine, persistence, and PyQt6 UI) — ready to package into a standalone `.exe` with PyInstaller (`pyinstaller --onefile --windowed --icon=assets/app_icon.ico gui.py`).
