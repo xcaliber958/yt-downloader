@@ -34,7 +34,7 @@ python gui.py
 
 ## Chrome Extension (MV3)
 
-A full Chrome addon version lives in `chrome-extension/` with the same dark obsidian/blue-violet studio UI, backed by a lightweight local FastAPI bridge (`chrome-extension/companion/bridge.py`) that connects Chrome directly to `gui.py` (`yt-dlp` + bundled FFmpeg).
+A full Chrome addon version lives in `chrome-extension/` with a clean, bright light studio UI backed by a lightweight local FastAPI bridge (`chrome-extension/companion/bridge.py`) that connects Chrome directly to `gui.py` (`yt-dlp` + bundled FFmpeg).
 
 - **Download Extension ZIP Directly:** [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or from [Releases](https://github.com/xcaliber958/yt-downloader/releases/latest))
 

@@ -1,27 +1,27 @@
 const BRIDGE_URL = "http://127.0.0.1:17420";
 
 const PLATFORM_BADGE_STYLES = {
-  youtube: ["YouTube", "#7f1d1d", "#fecaca"],
-  instagram: ["Instagram", "#831843", "#fbcfe8"],
-  facebook: ["Facebook", "#1d4ed8", "#dbeafe"],
-  tiktok: ["TikTok", "#115e59", "#99f6e4"],
-  twitter: ["X / Twitter", "#1e293b", "#f1f5f9"],
-  reddit: ["Reddit", "#9a3412", "#fed7aa"],
-  vimeo: ["Vimeo", "#0369a1", "#bae6fd"],
-  twitch: ["Twitch", "#581c87", "#e9d5ff"],
-  dailymotion: ["Dailymotion", "#1e3a8a", "#bfdbfe"],
-  soundcloud: ["SoundCloud", "#9a3412", "#ffedd5"],
-  pinterest: ["Pinterest", "#991b1b", "#fecaca"],
-  threads: ["Threads", "#27272a", "#f4f4f5"],
-  bilibili: ["Bilibili", "#0369a1", "#e0f2fe"],
-  linkedin: ["LinkedIn", "#1e40af", "#dbeafe"],
-  snapchat: ["Snapchat", "#854d0e", "#fef08a"],
-  rumble: ["Rumble", "#166534", "#dcfce7"],
-  kick: ["Kick", "#15803d", "#bbf7d0"],
-  streamable: ["Streamable", "#1d4ed8", "#dbeafe"],
-  vk: ["VK Video", "#1e3a8a", "#dbeafe"],
-  bluesky: ["Bluesky", "#0284c7", "#e0f2fe"],
-  other: ["Supported URL", "#1e3a8a", "#bfdbfe"]
+  youtube: ["YouTube", "#fee2e2", "#b91c1c"],
+  instagram: ["Instagram", "#fce7f3", "#be185d"],
+  facebook: ["Facebook", "#dbeafe", "#1d4ed8"],
+  tiktok: ["TikTok", "#ccfbf1", "#0f766e"],
+  twitter: ["X / Twitter", "#f1f5f9", "#334155"],
+  reddit: ["Reddit", "#ffedd5", "#c2410c"],
+  vimeo: ["Vimeo", "#e0f2fe", "#0369a1"],
+  twitch: ["Twitch", "#f3e8ff", "#7e22ce"],
+  dailymotion: ["Dailymotion", "#e0e7ff", "#3730a3"],
+  soundcloud: ["SoundCloud", "#ffedd5", "#ea580c"],
+  pinterest: ["Pinterest", "#ffe4e6", "#be123c"],
+  threads: ["Threads", "#f4f4f5", "#3f3f46"],
+  bilibili: ["Bilibili", "#e0f2fe", "#0284c7"],
+  linkedin: ["LinkedIn", "#dbeafe", "#1e40af"],
+  snapchat: ["Snapchat", "#fef9c3", "#a16207"],
+  rumble: ["Rumble", "#dcfce7", "#15803d"],
+  kick: ["Kick", "#dcfce7", "#16a34a"],
+  streamable: ["Streamable", "#dbeafe", "#2563eb"],
+  vk: ["VK Video", "#e0e7ff", "#3730a3"],
+  bluesky: ["Bluesky", "#e0f2fe", "#0284c7"],
+  other: ["Supported URL", "#e0f2fe", "#0369a1"]
 };
 
 const PLATFORM_HOSTS = [
@@ -79,8 +79,8 @@ function updateBadge(url) {
   const cleaned = (url || "").trim();
   if (!cleaned) {
     badge.textContent = "Waiting";
-    badge.style.background = "#1b2232";
-    badge.style.color = "#8b95ad";
+    badge.style.background = "#f1f5f9";
+    badge.style.color = "#64748b";
     return;
   }
   const [label, bg, fg] = PLATFORM_BADGE_STYLES[detectPlatform(cleaned)] || PLATFORM_BADGE_STYLES.other;
