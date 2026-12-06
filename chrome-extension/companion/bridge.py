@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any
 import urllib.request
 import uuid
@@ -64,6 +65,8 @@ class JobState:
 _JOBS: dict[str, JobState] = {}
 _CANCEL_EVENTS: dict[str, threading.Event] = {}
 _JOBS_LOCK = threading.Lock()
+_INFO_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+_INFO_CACHE_TTL = 60.0
 
 
 class InfoReq(BaseModel):
@@ -159,7 +162,14 @@ def _run_tk_picker(mode: str, title: str = "Select", initial_dir: str = "", kind
             "p = fd.askopenfilename(title=%r, initialdir=%r or None, filetypes=%r)\n"
             "r.destroy(); print(p or '')\n"
         ) % (title, initial_dir, filetypes)
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        creationflags=creationflags,
+    )
     return (proc.stdout or "").strip()
 
 
@@ -266,8 +276,12 @@ def _run_download(job_id: str, req: DownloadReq) -> None:
             files=files,
         )
     except Exception as exc:
-        _append_log(job_id, f"ERROR: {exc}")
-        _update_job(job_id, status="error", percent=0, message="Failed", error=str(exc))
+        if cancel_event.is_set() or "cancelled by user" in str(exc).lower():
+            _append_log(job_id, "Download cancelled by user.")
+            _update_job(job_id, status="cancelled", percent=0, message="Cancelled")
+        else:
+            _append_log(job_id, f"ERROR: {exc}")
+            _update_job(job_id, status="error", percent=0, message="Failed", error=str(exc))
     finally:
         if cookie_path and cookie_path.exists():
             cookie_path.unlink(missing_ok=True)
@@ -389,8 +403,12 @@ def _run_extract(job_id: str, src_path: Path, out_dir: Path, req: ExtractPathReq
             _append_log(job_id, f"Created: {f['path']}")
         _update_job(job_id, status="done", percent=100, message="Completed", title=src_path.name, files=files)
     except Exception as exc:
-        _append_log(job_id, f"ERROR: {exc}")
-        _update_job(job_id, status="error", percent=0, message="Failed", error=str(exc))
+        if cancel_event.is_set() or "cancelled by user" in str(exc).lower():
+            _append_log(job_id, "Download cancelled by user.")
+            _update_job(job_id, status="cancelled", percent=0, message="Cancelled")
+        else:
+            _append_log(job_id, f"ERROR: {exc}")
+            _update_job(job_id, status="error", percent=0, message="Failed", error=str(exc))
 
 
 @app.get("/api/status")
@@ -446,6 +464,11 @@ def api_pick_file(req: PickFileReq | None = None) -> dict[str, str]:
 
 @app.post("/api/info")
 def api_info(req: InfoReq) -> dict[str, Any]:
+    cache_key = (core.normalize_url(req.url), bool(req.cookies_txt.strip()))
+    cached = _INFO_CACHE.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < _INFO_CACHE_TTL:
+        return cached[1]
+
     cookie_path = _write_temp_cookies(req.cookies_txt)
     try:
         info = core.fetch_media_info(req.url, cookies_file=cookie_path)
@@ -459,7 +482,7 @@ def api_info(req: InfoReq) -> dict[str, Any]:
                     thumb_data_url = f"data:image/jpeg;base64,{b64}"
             except Exception:
                 thumb_data_url = ""
-        return {
+        payload = {
             "url": info.url,
             "platform": info.platform,
             "title": info.title,
@@ -473,6 +496,11 @@ def api_info(req: InfoReq) -> dict[str, Any]:
                 {"id": f.format_id, "label": f.display_label()} for f in info.formats
             ],
         }
+        if len(_INFO_CACHE) >= 32:
+            oldest = min(_INFO_CACHE, key=lambda k: _INFO_CACHE[k][0])
+            _INFO_CACHE.pop(oldest, None)
+        _INFO_CACHE[cache_key] = (time.monotonic(), payload)
+        return payload
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:

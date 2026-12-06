@@ -20,6 +20,7 @@ const PLATFORM_BADGE_STYLES = {
   kick: ["Kick", "#15803d", "#bbf7d0"],
   streamable: ["Streamable", "#1d4ed8", "#dbeafe"],
   vk: ["VK Video", "#1e3a8a", "#dbeafe"],
+  bluesky: ["Bluesky", "#0284c7", "#e0f2fe"],
   other: ["Supported URL", "#1e3a8a", "#bfdbfe"]
 };
 
@@ -38,11 +39,12 @@ const PLATFORM_HOSTS = [
   ["threads", ["threads.net", "threads.com"]],
   ["bilibili", ["bilibili.com", "b23.tv", "bili.im"]],
   ["linkedin", ["linkedin.com", "lnkd.in"]],
-  ["snapchat", ["snapchat.com", "t.snapchat.com"]],
+  ["snapchat", ["snapchat.com", "t.snapchat.com", "share.snapchat.com", "story.snapchat.com"]],
   ["rumble", ["rumble.com"]],
   ["kick", ["kick.com"]],
   ["streamable", ["streamable.com"]],
-  ["vk", ["vk.com", "vk.video", "vkvideo.ru"]]
+  ["vk", ["vk.com", "vk.video", "vkvideo.ru"]],
+  ["bluesky", ["bsky.app"]]
 ];
 
 let selectedMode = "video";
@@ -332,13 +334,24 @@ function renderHistory(items, filterText = "") {
     const row = document.createElement("div");
     row.className = "list-item";
 
+    const fullPath = entry.path || "";
+    const fileName = fullPath.split(/[\\/]/).pop() || fullPath;
     const labelSpan = document.createElement("span");
     labelSpan.className = "sniff-item-url";
-    labelSpan.title = entry.path || "";
-    labelSpan.textContent = `[${entry.created_at || ""} • ${entry.label || "File"}] ${entry.path || ""}`;
+    labelSpan.title = fullPath;
+    labelSpan.textContent = `[${entry.created_at || ""} • ${entry.label || "File"}] ${fileName}`;
 
     const btns = document.createElement("div");
     btns.className = "row-compact";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "btn";
+    copyBtn.textContent = "Copy";
+    copyBtn.onclick = (e) => {
+      e.stopPropagation();
+      navigator.clipboard.writeText(fullPath);
+      showToast("File path copied");
+    };
 
     const playBtn = document.createElement("button");
     playBtn.className = "btn";
@@ -348,7 +361,7 @@ function renderHistory(items, filterText = "") {
       fetch(`${BRIDGE_URL}/api/open-file`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: entry.path })
+        body: JSON.stringify({ path: fullPath })
       });
     };
 
@@ -360,10 +373,11 @@ function renderHistory(items, filterText = "") {
       fetch(`${BRIDGE_URL}/api/open-folder`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: entry.path })
+        body: JSON.stringify({ path: fullPath })
       });
     };
 
+    btns.appendChild(copyBtn);
     btns.appendChild(playBtn);
     btns.appendChild(folderBtn);
     row.appendChild(labelSpan);
@@ -759,8 +773,22 @@ function handlePickedLocalFile(file) {
   $("local-file-label").textContent = `Selected for Upload: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
 }
 
+function syncFromTab(tab) {
+  if (!tab) return;
+  refreshSniffCount(tab.id);
+  const url = (tab.url || "").trim();
+  if (!url.startsWith("http") || document.activeElement === $("url-input")) return;
+  if ($("url-input").value.trim() === url) return;
+  $("url-input").value = url;
+  updateBadge(url);
+  if (bridgeOnline && detectPlatform(url) !== "other") {
+    fetchInfo(true);
+  }
+}
+
 async function init() {
-  if (new URLSearchParams(location.search).get("studio") === "1") {
+  const isStudio = new URLSearchParams(location.search).get("studio") === "1";
+  if (isStudio) {
     document.body.classList.add("studio-mode");
   }
 
@@ -771,16 +799,37 @@ async function init() {
 
   // Auto-load current Chrome tab URL & live captured stream badge count
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    const active = tabs && tabs[0];
-    if (active) {
-      refreshSniffCount(active.id);
-      if (active.url && active.url.startsWith("http")) {
-        $("url-input").value = active.url;
-        updateBadge(active.url);
-        if (bridgeOnline && detectPlatform(active.url) !== "other") {
-          fetchInfo(true);
-        }
+    if (tabs && tabs[0]) syncFromTab(tabs[0]);
+  });
+
+  // In Side Panel / Studio window, follow tab switches & URL navigations live
+  if (isStudio && chrome.tabs && chrome.tabs.onActivated) {
+    chrome.tabs.onActivated.addListener(({ tabId }) => {
+      chrome.tabs.get(tabId, (tab) => syncFromTab(tab));
+    });
+    chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+      if (tab.active && (changeInfo.url || changeInfo.status === "complete")) {
+        syncFromTab(tab);
       }
+    });
+  }
+
+  // Desktop-parity shortcuts: Ctrl+1..5 pages, Ctrl+Enter execute active tab
+  document.addEventListener("keydown", (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    const pages = ["download", "search", "batch", "local", "exports"];
+    const idx = parseInt(e.key, 10) - 1;
+    if (idx >= 0 && idx < pages.length) {
+      e.preventDefault();
+      switchPage(pages[idx]);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const active = document.querySelector(".page.active");
+      if (!active) return;
+      if (active.id === "page-download") startDownload();
+      else if (active.id === "page-search") runSearch();
+      else if (active.id === "page-batch") startBatch();
+      else if (active.id === "page-local") startExtract();
     }
   });
 

@@ -224,6 +224,7 @@ Platform = Literal[
     "kick",
     "streamable",
     "vk",
+    "bluesky",
     "other",
 ]
 
@@ -252,11 +253,12 @@ PLATFORM_DOMAIN_RULES: tuple[tuple[Platform, tuple[str, ...]], ...] = (
     ("threads", ("threads.net", "threads.com")),
     ("bilibili", ("bilibili.com", "b23.tv", "bili.im")),
     ("linkedin", ("linkedin.com", "lnkd.in")),
-    ("snapchat", ("snapchat.com", "t.snapchat.com")),
+    ("snapchat", ("snapchat.com", "t.snapchat.com", "share.snapchat.com", "story.snapchat.com")),
     ("rumble", ("rumble.com",)),
     ("kick", ("kick.com",)),
     ("streamable", ("streamable.com",)),
     ("vk", ("vk.com", "vk.video", "vkvideo.ru")),
+    ("bluesky", ("bsky.app",)),
 )
 
 _HOST_REWRITES: dict[str, str] = {
@@ -465,7 +467,8 @@ def _run_ffmpeg(args: list[str]) -> None:
     """Run ffmpeg with the given arguments and raise a helpful error on failure."""
     ffmpeg_exe = get_ffmpeg_path()
     cmd = [ffmpeg_exe, "-y", "-hide_banner", "-loglevel", "error", *args]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False, creationflags=creationflags)
     if result.returncode != 0:
         stderr = result.stderr.strip() or f"exit code {result.returncode}"
         raise RuntimeError(f"ffmpeg failed: {stderr}")
@@ -650,33 +653,43 @@ def fetch_media_info(
     )
 
     raw_formats = target.get("formats") or []
-    formats: list[FormatOption] = []
+    ranked_formats: list[tuple[int, int, FormatOption]] = []
     heights: set[int] = set()
     for fmt in raw_formats:
         fmt_id = str(fmt.get("format_id") or "")
-        if not fmt_id:
+        ext = str(fmt.get("ext") or "")
+        if not fmt_id or ext.lower() == "mhtml":
             continue
         height = fmt.get("height")
         width = fmt.get("width")
+        vcodec = str(fmt.get("vcodec") or "none")
+        acodec = str(fmt.get("acodec") or "none")
+        if vcodec == "none" and acodec == "none":
+            continue
         if isinstance(height, int) and height > 0:
             heights.add(height)
             res = f"{width}x{height}" if width else f"{height}p"
+            sort_h = height
         else:
             res = str(fmt.get("resolution") or "audio only")
+            sort_h = 0
+        has_both = 1 if (vcodec != "none" and acodec != "none") else 0
         size_bytes = fmt.get("filesize") or fmt.get("filesize_approx")
         size_mb = round(size_bytes / (1024 * 1024), 2) if size_bytes else None
-        formats.append(
-            FormatOption(
-                format_id=fmt_id,
-                ext=str(fmt.get("ext") or ""),
-                resolution=res,
-                fps=int(fmt["fps"]) if fmt.get("fps") else None,
-                vcodec=str(fmt.get("vcodec") or "none"),
-                acodec=str(fmt.get("acodec") or "none"),
-                filesize_mb=size_mb,
-                note=str(fmt.get("format_note") or ""),
-            )
+        opt = FormatOption(
+            format_id=fmt_id,
+            ext=ext,
+            resolution=res,
+            fps=int(fmt["fps"]) if fmt.get("fps") else None,
+            vcodec=vcodec,
+            acodec=acodec,
+            filesize_mb=size_mb,
+            note=str(fmt.get("format_note") or ""),
         )
+        ranked_formats.append((sort_h, has_both, opt))
+
+    ranked_formats.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    formats = [item[2] for item in ranked_formats]
 
     resolutions = tuple(f"{h}p" for h in sorted(heights, reverse=True))
     duration_sec = info.get("duration")
@@ -903,6 +916,12 @@ def extract_thumbnail_from_file(
     _run_ffmpeg(
         ["-ss", timestamp, "-i", str(src), "-frames:v", "1", "-strict", "unofficial", "-q:v", "2", str(dst)]
     )
+    if (not dst.is_file() or dst.stat().st_size == 0) and timestamp != "00:00:00":
+        _run_ffmpeg(
+            ["-ss", "00:00:00", "-i", str(src), "-frames:v", "1", "-strict", "unofficial", "-q:v", "2", str(dst)]
+        )
+    if not dst.is_file() or dst.stat().st_size == 0:
+        raise RuntimeError(f"Could not extract thumbnail frame from: {src.name}")
     return dst
 
 
@@ -1194,6 +1213,7 @@ PLATFORM_BADGE_STYLES: dict[str, tuple[str, str, str]] = {
     "kick": ("Kick", "#15803d", "#bbf7d0"),
     "streamable": ("Streamable", "#1d4ed8", "#dbeafe"),
     "vk": ("VK Video", "#1e3a8a", "#dbeafe"),
+    "bluesky": ("Bluesky", "#0284c7", "#e0f2fe"),
     "other": ("Supported URL", "#1e3a8a", "#bfdbfe"),
 }
 
@@ -1902,7 +1922,7 @@ class SupportedSitesDialog(QDialog):
         q = text.strip().lower()
         self.site_list.clear()
         matches = [s for s in self._all_sites if q in s.lower()] if q else self._all_sites
-        self.site_list.addItems(matches[:300])
+        self.site_list.addItems(matches if q else matches[:400])
 
 
 class CustomTitleBar(QFrame):

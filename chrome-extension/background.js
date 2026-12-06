@@ -10,6 +10,7 @@ const PLATFORM_COOKIE_DOMAINS = {
   twitch: ["twitch.tv"],
   vimeo: ["vimeo.com"],
   bilibili: ["bilibili.com"],
+  bluesky: ["bsky.app"],
 };
 
 const MEDIA_HOSTS = [
@@ -18,7 +19,7 @@ const MEDIA_HOSTS = [
   "vt.tiktok.com", "x.com", "twitter.com", "reddit.com", "redd.it", "vimeo.com",
   "twitch.tv", "dailymotion.com", "dai.ly", "soundcloud.com", "pinterest.com",
   "pin.it", "threads.net", "threads.com", "bilibili.com", "b23.tv", "rumble.com",
-  "kick.com", "streamable.com", "vk.com", "vk.video", "linkedin.com"
+  "kick.com", "streamable.com", "vk.com", "vk.video", "linkedin.com", "bsky.app"
 ];
 
 // Captured live network streams keyed by tabId -> Array<{ url, kind, seenAt }>
@@ -49,21 +50,50 @@ function classifyNetworkUrl(rawUrl) {
   return null;
 }
 
+function recordStreamForTab(tabId, rawUrl, kind) {
+  if (!tabId || tabId < 0 || !kind) return;
+  const list = TAB_STREAMS.get(tabId) || [];
+  const cleanKey = rawUrl.split("&bytestart=")[0];
+  if (list.some((item) => item.cleanKey === cleanKey)) return;
+
+  list.unshift({ url: rawUrl, cleanKey, kind, seenAt: Date.now() });
+  if (list.length > 30) list.length = 30;
+  TAB_STREAMS.set(tabId, list);
+}
+
+function classifyMimeType(contentType, rawUrl) {
+  if (!contentType || !rawUrl || !rawUrl.startsWith("http") || rawUrl.startsWith(BRIDGE_URL)) return null;
+  const lowerUrl = rawUrl.toLowerCase();
+  if (lowerUrl.includes("range=") && (lowerUrl.includes("googlevideo.com") || lowerUrl.includes("fbcdn.net"))) return null;
+  const ct = contentType.toLowerCase().split(";")[0].trim();
+  if (ct === "application/vnd.apple.mpegurl" || ct === "application/x-mpegurl") return "HLS";
+  if (ct === "application/dash+xml") return "DASH";
+  if (ct === "video/mp4") return "MP4";
+  if (ct === "video/webm") return "WEBM";
+  if (ct.startsWith("video/")) return "VIDEO";
+  if (ct === "audio/mpeg") return "MP3";
+  if (ct.startsWith("audio/")) return "AUDIO";
+  return null;
+}
+
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
-    if (!details.tabId || details.tabId < 0) return;
     const kind = classifyNetworkUrl(details.url);
-    if (!kind) return;
-
-    const list = TAB_STREAMS.get(details.tabId) || [];
-    const cleanKey = details.url.split("&bytestart=")[0];
-    if (list.some((item) => item.cleanKey === cleanKey)) return;
-
-    list.unshift({ url: details.url, cleanKey, kind, seenAt: Date.now() });
-    if (list.length > 25) list.length = 25;
-    TAB_STREAMS.set(details.tabId, list);
+    if (kind) recordStreamForTab(details.tabId, details.url, kind);
   },
   { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "other"] }
+);
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    if (!details.tabId || details.tabId < 0 || !details.responseHeaders) return;
+    const hdr = details.responseHeaders.find((h) => h.name && h.name.toLowerCase() === "content-type");
+    if (!hdr) return;
+    const kind = classifyMimeType(hdr.value, details.url);
+    if (kind) recordStreamForTab(details.tabId, details.url, kind);
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "other"] },
+  ["responseHeaders"]
 );
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
@@ -118,6 +148,7 @@ function detectPlatformSimple(url) {
     if (host.includes("twitch")) return "twitch";
     if (host.includes("vimeo")) return "vimeo";
     if (host.includes("bilibili") || host.includes("b23.tv")) return "bilibili";
+    if (host.includes("bsky.app")) return "bluesky";
   } catch {}
   return "other";
 }
@@ -211,6 +242,11 @@ function pollJobInBackground(jobId, notifyOnFinish = true) {
         if (notifyOnFinish) {
           notify("Media Studio — Complete", `Saved: ${job.title || "Media"}`);
         }
+      } else if (job.status === "cancelled") {
+        clearInterval(timer);
+        ACTIVE_POLLERS.delete(jobId);
+        setBadge("STOP", "#64748b");
+        setTimeout(() => setBadge("", "#3b6ef6"), 2500);
       } else if (job.status === "error") {
         clearInterval(timer);
         ACTIVE_POLLERS.delete(jobId);
