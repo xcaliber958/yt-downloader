@@ -36,7 +36,12 @@ python gui.py
 
 A full Chrome addon version lives in `chrome-extension/` with a clean, bright light studio UI backed by a lightweight local FastAPI bridge (`chrome-extension/companion/bridge.py`) that connects Chrome directly to `gui.py` (`yt-dlp` + bundled FFmpeg).
 
+- **Full Install Guide & Screenshots:** [`chrome-extension/README.md`](chrome-extension/README.md)
 - **Download Extension ZIP Directly:** [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or from [Releases](https://github.com/xcaliber958/yt-downloader/releases/latest))
+
+| Extension — Download Studio | Extension — Exports & Inline Preview |
+| :---: | :---: |
+| ![Extension Download Studio](screenshots/ext_download.png) | ![Extension Exports Preview](screenshots/ext_exports.png) |
 
 1. Download & unzip [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or use the `chrome-extension/` folder from a clone) and start the local bridge (`127.0.0.1:17420`):
    ```powershell
