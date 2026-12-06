@@ -20,15 +20,22 @@ from pydantic import BaseModel
 import uvicorn
 import yt_dlp.version
 
-# Import core engine directly from single-file gui.py in parent repo
-ROOT_DIR = Path(__file__).resolve().parents[2]
+# Import core engine from repo root (gui.py) or bundled companion/gui.py in standalone ZIP
+_COMPANION_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _COMPANION_DIR.parents[1] if len(_COMPANION_DIR.parents) > 1 else _COMPANION_DIR
+if (_REPO_ROOT / "gui.py").is_file():
+    ROOT_DIR = _REPO_ROOT
+    DEFAULT_DOWNLOADS = (ROOT_DIR / "downloads").resolve()
+else:
+    ROOT_DIR = _COMPANION_DIR
+    DEFAULT_DOWNLOADS = (Path.home() / "Downloads" / "MediaStudioPRO").resolve()
+
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import gui as core  # noqa: E402
 
 BRIDGE_PORT = 17420
-DEFAULT_DOWNLOADS = (ROOT_DIR / "downloads").resolve()
 
 app = FastAPI(title="Media Studio PRO — Chrome Bridge")
 app.add_middleware(

@@ -36,11 +36,13 @@ python gui.py
 
 A full Chrome addon version lives in `chrome-extension/` with the same dark obsidian/blue-violet studio UI, backed by a lightweight local FastAPI bridge (`chrome-extension/companion/bridge.py`) that connects Chrome directly to `gui.py` (`yt-dlp` + bundled FFmpeg).
 
-1. Start the local bridge (`127.0.0.1:17420`):
+- **Download Extension ZIP Directly:** [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or from [Releases](https://github.com/xcaliber958/yt-downloader/releases/latest))
+
+1. Download & unzip [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or use the `chrome-extension/` folder from a clone) and start the local bridge (`127.0.0.1:17420`):
    ```powershell
-   chrome-extension\companion\start_bridge.bat
+   companion\start_bridge.bat
    ```
-2. Open `chrome://extensions` in Chrome, enable **Developer mode**, click **Load unpacked**, and select the `chrome-extension/` folder.
+2. Open `chrome://extensions` in Chrome, enable **Developer mode**, click **Load unpacked**, and select the extracted extension folder (`chrome-extension/`).
 3. Extra browser powers included in the extension:
    - **Live Chrome Cookie Sync**: Streams decrypted cookies for the active site via `chrome.cookies` so login-protected or age-gated media downloads work without touching Chrome's locked SQLite DB.
    - **Live Network & DOM Stream Sniffer**: Captures `.m3u8` (HLS), `.mpd` (DASH), `.mp4`, `.webm`, and audio streams via `webRequest` plus all iframe `<video>` / `<audio>` / `og:video` elements.
