@@ -24,12 +24,13 @@
     </header>
 
     <!-- Navigation Rail / Tabs -->
-    <nav class="nav-rail">
-      <button class="nav-btn active" data-page="download">Download URL</button>
-      <button class="nav-btn" data-page="search">Search YT</button>
-      <button class="nav-btn" data-page="batch">Batch Queue</button>
-      <button class="nav-btn" data-page="local">Extractor</button>
-      <button class="nav-btn" data-page="exports">Exports</button>
+    <nav class="nav-rail" id="nav-rail">
+      <div id="nav-indicator" class="nav-indicator"></div>
+      <button class="nav-btn active" data-page="download" data-idx="0">Download URL</button>
+      <button class="nav-btn" data-page="search" data-idx="1">Search YT</button>
+      <button class="nav-btn" data-page="batch" data-idx="2">Batch Queue</button>
+      <button class="nav-btn" data-page="local" data-idx="3">Extractor</button>
+      <button class="nav-btn" data-page="exports" data-idx="4">Exports</button>
     </nav>
 
     <!-- Main Scrollable Content -->
@@ -61,6 +62,7 @@
           <div class="row">
             <input type="text" id="url-input" placeholder="YouTube, Instagram, fb.watch, TikTok, X, Reddit, 1750+ sites..." />
             <button id="btn-clear-url" class="btn" title="Clear URL input">✕</button>
+            <button id="btn-paste-url" class="btn" title="Paste URL from clipboard & inspect">Paste</button>
             <button id="btn-use-tab" class="btn" title="Grab active tab URL">Tab</button>
             <button id="btn-sniff" class="btn" title="Detect live network streams (HLS/MP4) & page media">Sniff</button>
             <button id="btn-fetch-info" class="btn">Info</button>
@@ -76,11 +78,20 @@
             <button id="preset-split" class="chip-btn" title="Download full video + muted video + MP3 audio">Split Both</button>
           </div>
 
+          <div id="info-skeleton" class="info-skeleton hidden">
+            <div class="skel-thumb"></div>
+            <div class="skel-lines">
+              <div class="skel-line w-80"></div>
+              <div class="skel-line w-55"></div>
+            </div>
+          </div>
+
           <div id="info-preview" class="info-preview hidden">
             <img id="info-thumb" alt="Thumbnail" class="info-thumb hidden" />
             <div class="info-meta">
               <div id="info-title" class="info-title"></div>
               <div id="info-sub" class="info-sub"></div>
+              <div id="info-chips" class="info-chips"></div>
             </div>
           </div>
 
@@ -420,12 +431,13 @@
       <div class="footer-top">
         <span id="status-text" class="status-text">Ready</span>
         <div class="row-compact">
+          <span id="speed-eta-pill" class="telemetry-pill hidden"></span>
           <button id="btn-cancel" class="btn danger hidden">Cancel</button>
           <button id="btn-open-folder" class="btn">Open Folder</button>
         </div>
       </div>
       <div class="progress-row">
-        <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+        <div id="progress-track" class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
         <span id="percent-pill" class="percent-pill">0%</span>
       </div>
     </footer>

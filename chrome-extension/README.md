@@ -3,7 +3,7 @@
 Download the standalone extension ZIP directly from GitHub without cloning the full repository:
 
 - **Direct ZIP Download:** [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip)
-- **GitHub Releases:** [Latest Release (`v2.1.0`)](https://github.com/xcaliber958/yt-downloader/releases/latest)
+- **GitHub Releases:** [Latest Release (`v2.2.0`)](https://github.com/xcaliber958/yt-downloader/releases/latest)
 
 ## Quick Install
 

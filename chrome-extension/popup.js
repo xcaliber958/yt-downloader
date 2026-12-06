@@ -60,6 +60,7 @@ let searchResults = [];
 let selectedSearchIdx = -1;
 let cachedHistory = [];
 let bridgeOnline = false;
+let currentPageIdx = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -89,10 +90,30 @@ function updateBadge(url) {
   badge.style.color = fg;
 }
 
+function moveNavIndicator(btn) {
+  const pill = $("nav-indicator");
+  if (!pill || !btn) return;
+  pill.style.width = `${btn.offsetWidth}px`;
+  pill.style.transform = `translateX(${btn.offsetLeft}px)`;
+}
+
 function setStatus(pct, msg) {
-  $("status-text").textContent = msg;
+  const parts = String(msg || "Ready").split(" • ");
+  $("status-text").textContent = parts[0] || "Ready";
+  const telemetry = $("speed-eta-pill");
+  if (parts.length > 1) {
+    telemetry.textContent = parts.slice(1).join(" • ");
+    telemetry.classList.remove("hidden");
+  } else {
+    telemetry.textContent = "";
+    telemetry.classList.add("hidden");
+  }
+
+  const track = $("progress-track");
+  track.classList.toggle("indeterminate", pct < 0);
+  track.classList.toggle("active", pct > 0 && pct < 100);
   $("percent-pill").textContent = pct < 0 ? "..." : `${pct}%`;
-  $("progress-fill").style.width = pct < 0 ? "65%" : `${pct}%`;
+  $("progress-fill").style.width = pct < 0 ? "40%" : `${pct}%`;
 }
 
 function appendLog(line) {
@@ -120,11 +141,22 @@ function showToast(text, actionLabel, onAction) {
 }
 
 function switchPage(name) {
-  document.querySelectorAll(".page").forEach((p) => p.classList.remove("active"));
-  $(`page-${name}`).classList.add("active");
+  const btn = document.querySelector(`.nav-btn[data-page="${name}"]`);
+  const nextIdx = btn ? parseInt(btn.dataset.idx || "0", 10) : 0;
+  const movingLeft = nextIdx < currentPageIdx;
+  currentPageIdx = nextIdx;
+
+  document.querySelectorAll(".page").forEach((p) => {
+    p.classList.remove("active", "slide-left");
+  });
+  const target = $(`page-${name}`);
+  if (movingLeft) target.classList.add("slide-left");
+  target.classList.add("active");
+
   document.querySelectorAll(".nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.page === name);
   });
+  moveNavIndicator(btn);
 }
 
 function updateBatchCount() {
@@ -421,6 +453,8 @@ async function fetchInfo(silent = false) {
     return;
   }
   lastInspectedUrl = url;
+  $("info-preview").classList.add("hidden");
+  $("info-skeleton").classList.remove("hidden");
   setStatus(-1, "Inspecting URL...");
   try {
     const cookies_txt = await getCookiesFor(url);
@@ -432,11 +466,24 @@ async function fetchInfo(silent = false) {
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || "Info failed");
 
+    $("info-skeleton").classList.add("hidden");
     $("info-preview").classList.remove("hidden");
     $("info-title").textContent = data.title;
-    const plTxt = data.is_playlist ? ` • Playlist (${data.entry_count})` : "";
-    const resTxt = (data.available_resolutions || []).slice(0, 5).join(", ") || "default";
-    $("info-sub").textContent = `${data.uploader} • ${data.duration_text}${plTxt} • ${resTxt}`;
+    $("info-sub").textContent = `${data.uploader || "Creator"} • ${(data.formats || []).length} formats`;
+
+    const chips = $("info-chips");
+    chips.innerHTML = "";
+    const chipLabels = [];
+    if (data.duration_text && data.duration_text !== "Unknown") chipLabels.push(data.duration_text);
+    if (data.is_playlist) chipLabels.push(`Playlist (${data.entry_count})`);
+    (data.available_resolutions || []).slice(0, 4).forEach((r) => chipLabels.push(r));
+    chipLabels.forEach((lbl) => {
+      const chip = document.createElement("span");
+      chip.className = "res-chip";
+      chip.textContent = lbl;
+      chips.appendChild(chip);
+    });
+
     if (data.thumbnail_data_url) {
       $("info-thumb").src = data.thumbnail_data_url;
       $("info-thumb").classList.remove("hidden");
@@ -455,6 +502,7 @@ async function fetchInfo(silent = false) {
     setStatus(0, "Info loaded");
     appendLog(`Inspected: ${data.title} (${(data.formats || []).length} formats)`);
   } catch (err) {
+    $("info-skeleton").classList.add("hidden");
     setStatus(0, "Ready");
     if (!silent) showToast(`Info failed: ${err.message}`);
   }
@@ -630,7 +678,36 @@ async function runSearch() {
       searchResults.forEach((hit, idx) => {
         const div = document.createElement("div");
         div.className = "list-item";
-        div.textContent = `[${hit.duration_text}] ${hit.title} — ${hit.channel}`;
+
+        const txt = document.createElement("span");
+        txt.className = "sniff-item-url";
+        txt.title = `${hit.title} — ${hit.channel}`;
+        txt.textContent = `[${hit.duration_text}] ${hit.title} — ${hit.channel}`;
+
+        const acts = document.createElement("div");
+        acts.className = "row-hover-actions";
+
+        const mp4Btn = document.createElement("button");
+        mp4Btn.className = "btn mini-act";
+        mp4Btn.textContent = "MP4";
+        mp4Btn.onclick = (e) => {
+          e.stopPropagation();
+          startDownload(hit.url, "video");
+        };
+
+        const mp3Btn = document.createElement("button");
+        mp3Btn.className = "btn mini-act";
+        mp3Btn.textContent = "MP3";
+        mp3Btn.onclick = (e) => {
+          e.stopPropagation();
+          startDownload(hit.url, "audio");
+        };
+
+        acts.appendChild(mp4Btn);
+        acts.appendChild(mp3Btn);
+        div.appendChild(txt);
+        div.appendChild(acts);
+
         div.onclick = () => {
           selectedSearchIdx = idx;
           box.querySelectorAll(".list-item").forEach((el, i) => el.classList.toggle("selected", i === idx));
@@ -856,10 +933,15 @@ async function init() {
     }
   });
 
-  // Navigation
+  // Navigation + Sliding Pill Indicator
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.onclick = () => switchPage(btn.dataset.page);
   });
+  const activeNav = document.querySelector(".nav-btn.active");
+  requestAnimationFrame(() => moveNavIndicator(activeNav));
+  if (typeof ResizeObserver !== "undefined" && $("nav-rail")) {
+    new ResizeObserver(() => moveNavIndicator(document.querySelector(".nav-btn.active"))).observe($("nav-rail"));
+  }
 
   // Download Mode cards
   document.querySelectorAll("#dl-mode-grid .mode-card").forEach((card) => {
@@ -912,9 +994,22 @@ async function init() {
     $("url-input").value = "";
     lastInspectedUrl = "";
     updateBadge("");
+    $("info-skeleton").classList.add("hidden");
     $("info-preview").classList.add("hidden");
     $("sniff-box").classList.add("hidden");
     $("url-input").focus();
+  };
+  $("btn-paste-url").onclick = async () => {
+    try {
+      const clip = (await navigator.clipboard.readText() || "").trim();
+      if (!clip) return showToast("Clipboard is empty.");
+      $("url-input").value = clip;
+      updateBadge(clip);
+      fetchInfo(true);
+    } catch {
+      $("url-input").focus();
+      showToast("Click the URL box and press Ctrl+V");
+    }
   };
 
   $("btn-use-tab").onclick = () => {

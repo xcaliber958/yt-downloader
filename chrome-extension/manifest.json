@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Media Studio PRO — Multi-Platform Downloader",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Download videos, Reels, clips, playlists & audio from YouTube, Instagram, Facebook, TikTok, X & 1750+ sites with live stream sniffing & FFmpeg extraction.",
   "icons": {
     "16": "icons/icon16.png",
