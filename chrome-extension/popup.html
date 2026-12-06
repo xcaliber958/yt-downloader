@@ -95,6 +95,18 @@
             </div>
           </div>
 
+          <div id="playlist-drawer" class="playlist-drawer hidden">
+            <div class="card-hdr">
+              <span id="playlist-drawer-title">Playlist Entries</span>
+              <div class="row-compact">
+                <button id="btn-pl-all" class="btn mini-act">All</button>
+                <button id="btn-pl-none" class="btn mini-act">None</button>
+                <button id="btn-pl-queue" class="btn accent mini-act">Queue Selected → Batch</button>
+              </div>
+            </div>
+            <div id="playlist-list" class="playlist-list"></div>
+          </div>
+
           <div id="sniff-box" class="sniff-box hidden"></div>
         </div>
 
@@ -401,6 +413,14 @@
 
       <!-- PAGE 5: EXPORTS & LOGS -->
       <section id="page-exports" class="page">
+        <div id="export-player-bar" class="card player-card hidden">
+          <div class="card-hdr">
+            <span id="preview-title" class="sniff-item-url">Preview</span>
+            <button id="btn-close-preview" class="btn mini-act">Close</button>
+          </div>
+          <audio id="preview-audio" controls class="media-player hidden"></audio>
+          <video id="preview-video" controls class="media-player hidden"></video>
+        </div>
         <div class="card">
           <div class="card-hdr">
             <span>Exported Files <span id="history-count-pill" class="badge">0</span></span>
@@ -446,6 +466,7 @@
       <div class="footer-top">
         <span id="status-text" class="status-text">Ready</span>
         <div class="row-compact">
+          <span id="active-jobs-pill" class="badge hidden"></span>
           <span id="speed-eta-pill" class="telemetry-pill hidden"></span>
           <button id="btn-cancel" class="btn danger hidden">Cancel</button>
           <button id="btn-open-folder" class="btn">Open Folder</button>

@@ -50,13 +50,14 @@ const PLATFORM_HOSTS = [
 let selectedMode = "video";
 let selectedLocalAction = "audio";
 let activeJobId = null;
-let pollTimer = null;
+const activePollers = new Map();
 let autoInfoTimer = null;
 let sitesFilterTimer = null;
 let bridgeWatchTimer = null;
 let lastInspectedUrl = "";
 let lastOutputDir = "";
 let searchResults = [];
+let playlistEntries = [];
 let selectedSearchIdx = -1;
 let cachedHistory = [];
 let bridgeOnline = false;
@@ -394,6 +395,20 @@ function renderHistory(items, filterText = "") {
     const btns = document.createElement("div");
     btns.className = "row-compact";
 
+    const isAudioPreview = /\.(mp3|m4a|wav|flac|opus|aac|ogg)$/i.test(fileName);
+    const isVideoPreview = /\.(mp4|webm|mkv|mov)$/i.test(fileName);
+
+    if (isAudioPreview || isVideoPreview) {
+      const prevBtn = document.createElement("button");
+      prevBtn.className = "btn mini-act";
+      prevBtn.textContent = "Preview";
+      prevBtn.onclick = (e) => {
+        e.stopPropagation();
+        openInlinePreview(fullPath, fileName, isAudioPreview);
+      };
+      btns.appendChild(prevBtn);
+    }
+
     const copyBtn = document.createElement("button");
     copyBtn.className = "btn";
     copyBtn.textContent = "Copy";
@@ -434,6 +449,75 @@ function renderHistory(items, filterText = "") {
     row.appendChild(btns);
     box.appendChild(row);
   });
+}
+
+function closeInlinePreview() {
+  const bar = $("export-player-bar");
+  const au = $("preview-audio");
+  const vid = $("preview-video");
+  au.pause();
+  vid.pause();
+  au.removeAttribute("src");
+  vid.removeAttribute("src");
+  au.classList.add("hidden");
+  vid.classList.add("hidden");
+  bar.classList.add("hidden");
+}
+
+function openInlinePreview(filePath, fileName, isAudio) {
+  if (!bridgeOnline) return showToast("Start companion bridge to preview files.");
+  const bar = $("export-player-bar");
+  const au = $("preview-audio");
+  const vid = $("preview-video");
+  au.pause();
+  vid.pause();
+
+  const streamUrl = `${BRIDGE_URL}/api/stream?path=${encodeURIComponent(filePath)}`;
+  $("preview-title").textContent = fileName;
+  if (isAudio) {
+    vid.classList.add("hidden");
+    au.classList.remove("hidden");
+    au.src = streamUrl;
+    au.play().catch(() => {});
+  } else {
+    au.classList.add("hidden");
+    vid.classList.remove("hidden");
+    vid.src = streamUrl;
+    vid.play().catch(() => {});
+  }
+  bar.classList.remove("hidden");
+}
+
+function renderPlaylistDrawer(entries) {
+  playlistEntries = entries || [];
+  const drawer = $("playlist-drawer");
+  const list = $("playlist-list");
+  if (!playlistEntries.length) {
+    drawer.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  $("playlist-drawer-title").textContent = `Playlist Entries (${playlistEntries.length})`;
+  list.innerHTML = "";
+  playlistEntries.forEach((item, idx) => {
+    const lbl = document.createElement("label");
+    lbl.className = "playlist-row";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = true;
+    cb.dataset.url = item.url;
+
+    const span = document.createElement("span");
+    span.className = "sniff-item-url";
+    span.textContent = `${idx + 1}. [${item.duration_text || "--:--"}] ${item.title}`;
+    span.title = item.url;
+
+    lbl.appendChild(cb);
+    lbl.appendChild(span);
+    list.appendChild(lbl);
+  });
+  drawer.classList.remove("hidden");
 }
 
 async function addHistoryEntries(entries, jobId = "") {
@@ -506,51 +590,75 @@ async function fetchInfo(silent = false) {
       opt.textContent = f.label;
       sel.appendChild(opt);
     });
+    renderPlaylistDrawer(data.is_playlist ? (data.playlist_entries || []) : []);
     setStatus(0, "Info loaded");
     appendLog(`Inspected: ${data.title} (${(data.formats || []).length} formats)`);
   } catch (err) {
     $("info-skeleton").classList.add("hidden");
+    renderPlaylistDrawer([]);
     setStatus(0, "Ready");
     if (!silent) showToast(`Info failed: ${err.message}`);
   }
 }
 
+function updateActiveJobsUI() {
+  const n = activePollers.size;
+  const pill = $("active-jobs-pill");
+  $("btn-cancel").classList.toggle("hidden", n === 0);
+  pill.classList.toggle("hidden", n === 0);
+  if (n > 0) {
+    pill.textContent = `${n} active`;
+  }
+}
+
 function setBusy(busy) {
-  $("btn-start-download").disabled = busy;
-  $("btn-start-batch").disabled = busy;
-  $("btn-start-extract").disabled = busy;
-  $("btn-cancel").classList.toggle("hidden", !busy);
+  if (!busy) {
+    updateActiveJobsUI();
+  }
 }
 
 function pollJob(jobId) {
+  if (activePollers.has(jobId)) return;
   activeJobId = jobId;
   chrome.storage.local.set({ ms_active_job_id: jobId });
   chrome.runtime.sendMessage({ type: "monitorJob", jobId });
-  if (pollTimer) clearInterval(pollTimer);
-  let lastLogCount = 0;
+
+  const state = { timer: null, lastLogCount: 0 };
+  activePollers.set(jobId, state);
+  updateActiveJobsUI();
+
+  const cleanupPoller = () => {
+    if (state.timer) clearInterval(state.timer);
+    activePollers.delete(jobId);
+    if (activeJobId === jobId) {
+      const remaining = Array.from(activePollers.keys());
+      activeJobId = remaining.length ? remaining[remaining.length - 1] : null;
+    }
+    if (!activePollers.size) {
+      chrome.storage.local.remove("ms_active_job_id");
+    }
+    updateActiveJobsUI();
+  };
 
   const tick = async () => {
     try {
       const r = await fetch(`${BRIDGE_URL}/api/jobs/${jobId}`);
       if (!r.ok) {
-        clearInterval(pollTimer);
-        activeJobId = null;
-        setBusy(false);
+        cleanupPoller();
         return;
       }
       const job = await r.json();
-      setStatus(job.percent || 0, job.message || "Working...");
+      if (jobId === activeJobId) {
+        setStatus(job.percent || 0, job.message || "Working...");
+      }
 
       const logs = job.logs || [];
-      while (lastLogCount < logs.length) {
-        appendLog(logs[lastLogCount++]);
+      while (state.lastLogCount < logs.length) {
+        appendLog(logs[state.lastLogCount++]);
       }
 
       if (job.status === "done" || job.status === "error" || job.status === "cancelled") {
-        clearInterval(pollTimer);
-        activeJobId = null;
-        chrome.storage.local.remove("ms_active_job_id");
-        setBusy(false);
+        cleanupPoller();
 
         if (job.status === "done") {
           lastOutputDir = job.output_dir || lastOutputDir;
@@ -570,13 +678,12 @@ function pollJob(jobId) {
         }
       }
     } catch {
-      clearInterval(pollTimer);
-      setBusy(false);
+      cleanupPoller();
     }
   };
 
   tick();
-  pollTimer = setInterval(tick, 500);
+  state.timer = setInterval(tick, 500);
 }
 
 async function reconnectActiveJob() {
@@ -585,12 +692,11 @@ async function reconnectActiveJob() {
     const r = await fetch(`${BRIDGE_URL}/api/jobs`);
     if (!r.ok) return;
     const data = await r.json();
-    const running = (data.jobs || []).find((j) => j.status === "running" || j.status === "queued");
-    if (running) {
-      setBusy(true);
-      setStatus(running.percent || 0, running.message || "Resuming...");
-      pollJob(running.job_id);
-    }
+    const activeList = (data.jobs || []).filter((j) => j.status === "running" || j.status === "queued");
+    activeList.forEach((j) => {
+      setStatus(j.percent || 0, j.message || "Resuming...");
+      pollJob(j.job_id);
+    });
   } catch {}
 }
 
@@ -1018,8 +1124,27 @@ async function init() {
     updateBadge("");
     $("info-skeleton").classList.add("hidden");
     $("info-preview").classList.add("hidden");
+    renderPlaylistDrawer([]);
     $("sniff-box").classList.add("hidden");
     $("url-input").focus();
+  };
+  $("btn-pl-all").onclick = () => {
+    $("playlist-list").querySelectorAll("input[type='checkbox']").forEach((c) => { c.checked = true; });
+  };
+  $("btn-pl-none").onclick = () => {
+    $("playlist-list").querySelectorAll("input[type='checkbox']").forEach((c) => { c.checked = false; });
+  };
+  $("btn-pl-queue").onclick = async () => {
+    const selected = Array.from($("playlist-list").querySelectorAll("input[type='checkbox']:checked"))
+      .map((c) => c.dataset.url)
+      .filter(Boolean);
+    if (!selected.length) return showToast("Select at least one playlist entry.");
+    const existing = ($("inp-batch-urls").value || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const merged = [...new Set([...existing, ...selected])];
+    $("inp-batch-urls").value = merged.join("\n");
+    await persistBatchQueue();
+    switchPage("batch");
+    showToast(`Queued ${selected.length} playlist item(s)`);
   };
   $("btn-paste-url").onclick = async () => {
     try {
@@ -1287,6 +1412,7 @@ async function init() {
   $("btn-start-extract").onclick = startExtract;
 
   // Exports & Logs
+  $("btn-close-preview").onclick = closeInlinePreview;
   $("inp-history-filter").addEventListener("input", (e) => renderHistory(cachedHistory, e.target.value));
   $("btn-copy-log").onclick = () => {
     const txt = $("log-box").textContent || "";

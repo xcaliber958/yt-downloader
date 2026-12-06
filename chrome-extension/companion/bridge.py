@@ -17,6 +17,7 @@ import uuid
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import uvicorn
 import yt_dlp.version
@@ -519,6 +520,7 @@ def api_info(req: InfoReq) -> dict[str, Any]:
             "formats": [
                 {"id": f.format_id, "label": f.display_label()} for f in info.formats
             ],
+            "playlist_entries": [asdict(e) for e in info.playlist_entries],
         }
         if len(_INFO_CACHE) >= 32:
             oldest = min(_INFO_CACHE, key=lambda k: _INFO_CACHE[k][0])
@@ -654,6 +656,30 @@ def api_open_folder(req: PathActionReq) -> dict[str, bool]:
 def api_open_file(req: PathActionReq) -> dict[str, bool]:
     core._open_file(Path(req.path))
     return {"ok": True}
+
+
+_MEDIA_STREAM_EXTS = {
+    ".mp3", ".m4a", ".wav", ".flac", ".opus", ".aac", ".ogg",
+    ".mp4", ".webm", ".mkv", ".mov", ".jpg", ".jpeg", ".png", ".webp",
+}
+
+
+@app.get("/api/stream")
+def api_stream_media(path: str) -> FileResponse:
+    target = Path(path.strip().strip('"')).resolve()
+    if target.suffix.lower() not in _MEDIA_STREAM_EXTS or not target.is_file():
+        raise HTTPException(status_code=404, detail="Previewable media file not found.")
+    with _JOBS_LOCK:
+        known = any(
+            Path(f["path"]).resolve() == target
+            for j in _JOBS.values()
+            for f in j.files
+            if f.get("path")
+        )
+    in_downloads = target.is_relative_to(DEFAULT_DOWNLOADS)
+    if not (known or in_downloads):
+        raise HTTPException(status_code=403, detail="Preview allowed only for exported files.")
+    return FileResponse(str(target))
 
 
 if __name__ == "__main__":

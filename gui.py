@@ -319,6 +319,7 @@ class MediaInfo:
     thumbnail_url: str | None
     available_resolutions: tuple[str, ...]
     formats: tuple[FormatOption, ...]
+    playlist_entries: tuple[SearchResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -693,6 +694,30 @@ def fetch_media_info(
 
     resolutions = tuple(f"{h}p" for h in sorted(heights, reverse=True))
     duration_sec = info.get("duration")
+
+    pl_entries: list[SearchResult] = []
+    if is_playlist:
+        for item in entries[:50]:
+            if not isinstance(item, dict):
+                continue
+            vid_id = str(item.get("id") or "")
+            item_url = str(
+                item.get("webpage_url")
+                or item.get("url")
+                or (f"https://www.youtube.com/watch?v={vid_id}" if vid_id else "")
+            )
+            if not item_url:
+                continue
+            pl_entries.append(
+                SearchResult(
+                    title=str(item.get("title") or vid_id or "Untitled"),
+                    url=item_url,
+                    channel=str(item.get("uploader") or item.get("channel") or ""),
+                    duration_text=format_duration(item.get("duration")),
+                    video_id=vid_id,
+                )
+            )
+
     return MediaInfo(
         url=target_url,
         platform=detect_platform(target_url),
@@ -705,6 +730,7 @@ def fetch_media_info(
         thumbnail_url=info.get("thumbnail"),
         available_resolutions=resolutions,
         formats=tuple(formats),
+        playlist_entries=tuple(pl_entries),
     )
 
 
