@@ -53,7 +53,7 @@ function classifyNetworkUrl(rawUrl) {
 function recordStreamForTab(tabId, rawUrl, kind) {
   if (!tabId || tabId < 0 || !kind) return;
   const list = TAB_STREAMS.get(tabId) || [];
-  const cleanKey = rawUrl.split("&bytestart=")[0];
+  const cleanKey = rawUrl.split("&bytestart=")[0].split("&range=")[0];
   if (list.some((item) => item.cleanKey === cleanKey)) return;
 
   list.unshift({ url: rawUrl, cleanKey, kind, seenAt: Date.now() });
@@ -153,8 +153,7 @@ function detectPlatformSimple(url) {
   return "other";
 }
 
-async function exportNetscapeCookies(url) {
-  const seen = new Map();
+async function collectCookiesForUrl(url, seen) {
   const addCookie = (c) => {
     const key = `${c.domain}|${c.path}|${c.name}`;
     if (!seen.has(key)) seen.set(key, c);
@@ -173,7 +172,15 @@ async function exportNetscapeCookies(url) {
       list.forEach(addCookie);
     } catch {}
   }
+}
 
+async function exportNetscapeCookiesForUrls(urls) {
+  const seen = new Map();
+  for (const url of urls) {
+    if (url && typeof url === "string" && url.startsWith("http")) {
+      await collectCookiesForUrl(url, seen);
+    }
+  }
   if (seen.size === 0) return "";
   const lines = ["# Netscape HTTP Cookie File"];
   for (const c of seen.values()) {
@@ -184,6 +191,10 @@ async function exportNetscapeCookies(url) {
     lines.push(`${domain}\t${includeSubdomains}\t${c.path || "/"}\t${secure}\t${expiry}\t${c.name}\t${c.value}`);
   }
   return lines.join("\n");
+}
+
+async function exportNetscapeCookies(url) {
+  return exportNetscapeCookiesForUrls([url]);
 }
 
 function setBadge(text, color) {
@@ -335,6 +346,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "getCookiesForUrl") {
     exportNetscapeCookies(msg.url).then((cookiesTxt) => sendResponse({ cookiesTxt }));
+    return true;
+  }
+  if (msg.type === "getCookiesForUrls") {
+    exportNetscapeCookiesForUrls(msg.urls || []).then((cookiesTxt) => sendResponse({ cookiesTxt }));
     return true;
   }
   if (msg.type === "monitorJob") {

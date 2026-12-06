@@ -180,7 +180,9 @@ async function refreshSniffCount(tabId) {
   if (!tabId) return;
   chrome.runtime.sendMessage({ type: "getNetworkStreams", tabId }, (resp) => {
     const count = (resp && resp.streams && resp.streams.length) || 0;
-    $("btn-sniff").textContent = count > 0 ? `Sniff (${count})` : "Sniff";
+    const btn = $("btn-sniff");
+    btn.textContent = count > 0 ? `Sniff (${count})` : "Sniff";
+    btn.classList.toggle("has-streams", count > 0);
   });
 }
 
@@ -188,6 +190,15 @@ async function getCookiesFor(url) {
   if (!$("chk-chrome-cookies").checked) return "";
   return new Promise((resolve) => {
     chrome.runtime.sendMessage({ type: "getCookiesForUrl", url }, (resp) => {
+      resolve((resp && resp.cookiesTxt) || "");
+    });
+  });
+}
+
+async function getCookiesForUrls(urls) {
+  if (!$("chk-chrome-cookies").checked) return "";
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: "getCookiesForUrls", urls }, (resp) => {
       resolve((resp && resp.cookiesTxt) || "");
     });
   });
@@ -652,7 +663,7 @@ async function startBatch() {
 
   setBusy(true);
   setStatus(0, `Starting batch (${urls.length} URLs)...`);
-  const cookies_txt = await getCookiesFor(urls[0]);
+  const cookies_txt = await getCookiesForUrls(urls);
   try {
     const resp = await fetch(`${BRIDGE_URL}/api/batch`, {
       method: "POST",
@@ -888,6 +899,23 @@ async function init() {
   $("url-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter") fetchInfo(false);
   });
+  $("url-input").addEventListener("drop", (e) => {
+    const dropped = (e.dataTransfer && e.dataTransfer.getData("text/plain") || "").trim();
+    if (dropped.startsWith("http")) {
+      e.preventDefault();
+      $("url-input").value = dropped;
+      updateBadge(dropped);
+      fetchInfo(true);
+    }
+  });
+  $("btn-clear-url").onclick = () => {
+    $("url-input").value = "";
+    lastInspectedUrl = "";
+    updateBadge("");
+    $("info-preview").classList.add("hidden");
+    $("sniff-box").classList.add("hidden");
+    $("url-input").focus();
+  };
 
   $("btn-use-tab").onclick = () => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -946,6 +974,18 @@ async function init() {
             showToast("Stream URL copied");
           };
 
+          const dlBtn = document.createElement("button");
+          dlBtn.className = "btn accent";
+          dlBtn.textContent = "DL";
+          dlBtn.title = "Download this stream directly";
+          dlBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            $("url-input").value = m.url;
+            updateBadge(m.url);
+            box.classList.add("hidden");
+            startDownload(m.url);
+          };
+
           item.onclick = () => {
             $("url-input").value = m.url;
             updateBadge(m.url);
@@ -956,6 +996,7 @@ async function init() {
           item.appendChild(tag);
           item.appendChild(text);
           item.appendChild(copyBtn);
+          item.appendChild(dlBtn);
           box.appendChild(item);
         });
         box.classList.remove("hidden");

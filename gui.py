@@ -1522,8 +1522,13 @@ LOCAL_ACTION_CARDS: tuple[tuple[str, str], ...] = (
 
 
 def _open_folder(folder: Path) -> None:
-    """Open a directory in the OS file explorer."""
-    target = folder if folder.is_dir() else folder.parent
+    """Open a directory in the OS file explorer (or the parent folder of a file path)."""
+    if folder.is_dir():
+        target = folder
+    elif folder.is_file() or (not folder.exists() and folder.suffix != ""):
+        target = folder.parent
+    else:
+        target = folder
     target.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         os.startfile(str(target))  # type: ignore[attr-defined]

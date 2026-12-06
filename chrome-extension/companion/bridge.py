@@ -328,14 +328,24 @@ def _run_batch(job_id: str, req: BatchReq) -> None:
             cancel_event=cancel_event,
         )
         ok_count = sum(1 for r in results if r.success)
-        _update_job(
-            job_id,
-            status="done",
-            percent=100,
-            message=f"Batch complete: {ok_count}/{len(results)}",
-            title=f"Batch ({ok_count}/{len(results)})",
-            files=collected,
-        )
+        if cancel_event.is_set():
+            _update_job(
+                job_id,
+                status="cancelled",
+                percent=0,
+                message=f"Batch cancelled ({ok_count}/{len(results)} saved)",
+                title=f"Batch ({ok_count}/{len(results)})",
+                files=collected,
+            )
+        else:
+            _update_job(
+                job_id,
+                status="done",
+                percent=100,
+                message=f"Batch complete: {ok_count}/{len(results)}",
+                title=f"Batch ({ok_count}/{len(results)})",
+                files=collected,
+            )
     except Exception as exc:
         _append_log(job_id, f"ERROR: {exc}")
         _update_job(job_id, status="error", percent=0, message="Batch failed", error=str(exc))
