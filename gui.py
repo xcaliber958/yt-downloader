@@ -116,6 +116,13 @@ PLATFORM_BADGE_STYLES: dict[str, tuple[str, str, str]] = {
     "soundcloud": ("SoundCloud", "#9a3412", "#ffedd5"),
     "pinterest": ("Pinterest", "#991b1b", "#fecaca"),
     "threads": ("Threads", "#27272a", "#f4f4f5"),
+    "bilibili": ("Bilibili", "#0369a1", "#e0f2fe"),
+    "linkedin": ("LinkedIn", "#1e40af", "#dbeafe"),
+    "snapchat": ("Snapchat", "#854d0e", "#fef08a"),
+    "rumble": ("Rumble", "#166534", "#dcfce7"),
+    "kick": ("Kick", "#15803d", "#bbf7d0"),
+    "streamable": ("Streamable", "#1d4ed8", "#dbeafe"),
+    "vk": ("VK Video", "#1e3a8a", "#dbeafe"),
     "other": ("Supported URL", "#1e3a8a", "#bfdbfe"),
 }
 

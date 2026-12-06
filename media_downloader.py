@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 from typing import Any, Callable, Literal
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlunparse
 
 import yt_dlp
 from yt_dlp.utils import download_range_func, parse_duration
@@ -32,6 +32,13 @@ Platform = Literal[
     "soundcloud",
     "pinterest",
     "threads",
+    "bilibili",
+    "linkedin",
+    "snapchat",
+    "rumble",
+    "kick",
+    "streamable",
+    "vk",
     "other",
 ]
 
@@ -46,19 +53,34 @@ FILENAME_TEMPLATES: dict[str, str] = {
 }
 
 PLATFORM_DOMAIN_RULES: tuple[tuple[Platform, tuple[str, ...]], ...] = (
-    ("youtube", ("youtube.com", "youtu.be", "youtube-nocookie.com", "music.youtube.com")),
-    ("instagram", ("instagram.com", "instagr.am")),
-    ("facebook", ("facebook.com", "fb.watch", "fb.com")),
-    ("tiktok", ("tiktok.com", "vm.tiktok.com", "vt.tiktok.com")),
-    ("twitter", ("twitter.com", "x.com", "t.co")),
-    ("reddit", ("reddit.com", "redd.it", "v.redd.it")),
-    ("vimeo", ("vimeo.com", "player.vimeo.com")),
-    ("twitch", ("twitch.tv", "clips.twitch.tv")),
+    ("youtube", ("youtube.com", "youtu.be", "youtube-nocookie.com", "music.youtube.com", "m.youtube.com", "yt.be", "y2u.be")),
+    ("instagram", ("instagram.com", "instagr.am", "ig.me")),
+    ("facebook", ("facebook.com", "fb.watch", "fb.com", "fb.me", "fb.gg", "m.facebook.com", "web.facebook.com")),
+    ("tiktok", ("tiktok.com", "vm.tiktok.com", "vt.tiktok.com", "m.tiktok.com")),
+    ("twitter", ("twitter.com", "x.com", "t.co", "fxtwitter.com", "vxtwitter.com", "fixupx.com")),
+    ("reddit", ("reddit.com", "redd.it", "v.redd.it", "old.reddit.com", "redd.tube")),
+    ("vimeo", ("vimeo.com", "player.vimeo.com", "vimeopro.com")),
+    ("twitch", ("twitch.tv", "clips.twitch.tv", "m.twitch.tv")),
     ("dailymotion", ("dailymotion.com", "dai.ly")),
-    ("soundcloud", ("soundcloud.com", "on.soundcloud.com")),
-    ("pinterest", ("pinterest.com", "pin.it")),
+    ("soundcloud", ("soundcloud.com", "on.soundcloud.com", "snd.sc", "m.soundcloud.com")),
+    ("pinterest", ("pinterest.com", "pin.it", "pinterest.co.uk", "pinterest.ca", "pinterest.de", "pinterest.fr")),
     ("threads", ("threads.net", "threads.com")),
+    ("bilibili", ("bilibili.com", "b23.tv", "bili.im")),
+    ("linkedin", ("linkedin.com", "lnkd.in")),
+    ("snapchat", ("snapchat.com", "t.snapchat.com")),
+    ("rumble", ("rumble.com",)),
+    ("kick", ("kick.com",)),
+    ("streamable", ("streamable.com",)),
+    ("vk", ("vk.com", "vk.video", "vkvideo.ru")),
 )
+
+_HOST_REWRITES: dict[str, str] = {
+    "yt.be": "youtu.be",
+    "y2u.be": "youtu.be",
+    "fxtwitter.com": "x.com",
+    "vxtwitter.com": "x.com",
+    "fixupx.com": "x.com",
+}
 
 AUDIO_CODEC_MAP: dict[str, list[str]] = {
     "mp3": ["-c:a", "libmp3lame"],
@@ -146,12 +168,32 @@ class BatchItemResult:
 
 
 def normalize_url(url: str) -> str:
-    """Trim whitespace and ensure bare domain URLs include an https:// scheme."""
+    """Trim whitespace, unwrap FB/IG redirect links, normalize short aliases & scheme."""
     cleaned = url.strip()
     if not cleaned:
         return ""
     if "://" not in cleaned and not cleaned.startswith(("ytsearch", "scsearch")):
-        return f"https://{cleaned}"
+        cleaned = f"https://{cleaned}"
+    if cleaned.startswith(("ytsearch", "scsearch")):
+        return cleaned
+
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+
+    # Unwrap Facebook/Instagram outbound redirect links (l.facebook.com/l.php?u=...)
+    if host in ("l.facebook.com", "lm.facebook.com", "l.instagram.com"):
+        qs = parse_qs(parsed.query)
+        if "u" in qs and qs["u"]:
+            return normalize_url(unquote(qs["u"][0]))
+
+    # Rewrite convenience mirror/short aliases to canonical extractor hosts
+    bare_host = host.removeprefix("www.")
+    if bare_host in _HOST_REWRITES:
+        netloc = _HOST_REWRITES[bare_host]
+        if parsed.port:
+            netloc = f"{netloc}:{parsed.port}"
+        return urlunparse(parsed._replace(netloc=netloc))
+
     return cleaned
 
 

@@ -1,6 +1,29 @@
 # Media Studio — Multi-Platform Video Downloader & Extractor
 
-Download videos, Reels, clips, playlists, subtitles, and audio from **YouTube, Instagram, Facebook (`fb.watch`), TikTok, X/Twitter, Reddit, Vimeo, Twitch, SoundCloud, Pinterest, Threads**, and **1,750+ sites** via `yt-dlp` and `ffmpeg` (auto-detected from `PATH` or bundled `imageio-ffmpeg`).
+Download videos, Reels, clips, playlists, subtitles, and audio from **YouTube, Instagram, Facebook, TikTok, X/Twitter, Reddit, Vimeo, Twitch, SoundCloud, Pinterest, Threads, Bilibili, LinkedIn, Snapchat, Rumble, Kick, Streamable, VK**, and **1,750+ sites** via `yt-dlp` and `ffmpeg` (auto-detected from `PATH` or bundled `imageio-ffmpeg`).
+
+## Screenshots
+
+| Download URL & Format Inspector | Search YouTube |
+|---|---|
+| ![Download URL](screenshots/01_download_url.png) | ![Search YouTube](screenshots/02_search_youtube.png) |
+
+| Batch Queue (Multi-Platform Short Links) | Local File Extractor |
+|---|---|
+| ![Batch Queue](screenshots/03_batch_queue.png) | ![Local File Extractor](screenshots/04_local_extractor.png) |
+
+## Supported Short Links & URL Formats
+
+| Platform | Standard & Short Links Supported |
+|---|---|
+| **YouTube** | `youtube.com`, `youtu.be/...`, `yt.be/...`, `y2u.be/...`, `music.youtube.com`, `m.youtube.com`, `/shorts/...`, `/live/...` |
+| **Facebook** | `facebook.com`, `fb.watch/...`, `fb.com/...`, `fb.me/...`, `fb.gg/...`, `m.facebook.com`, `l.facebook.com/l.php?u=...`, `/share/v/...`, `/share/r/...` |
+| **Instagram** | `instagram.com`, `instagr.am/...`, `ig.me/...`, `l.instagram.com/?u=...`, `/reel/...`, `/p/...`, `/stories/...` |
+| **TikTok** | `tiktok.com`, `vm.tiktok.com/...`, `vt.tiktok.com/...`, `m.tiktok.com` |
+| **X / Twitter** | `x.com`, `twitter.com`, `t.co/...`, `fxtwitter.com`, `vxtwitter.com`, `fixupx.com` |
+| **Reddit** | `reddit.com`, `redd.it/...`, `v.redd.it/...`, `old.reddit.com`, `redd.tube` |
+| **SoundCloud** | `soundcloud.com`, `on.soundcloud.com/...`, `snd.sc/...` |
+| **Pinterest / Dailymotion / Other** | `pin.it/...`, `dai.ly/...`, `b23.tv/...`, `lnkd.in/...`, `t.snapchat.com/...`, `clips.twitch.tv`, `player.vimeo.com`, `vk.video`, `rumble.com`, `kick.com`, `streamable.com` |
 
 ## Setup
 
@@ -10,14 +33,12 @@ pip install -r requirements.txt
 
 ## Desktop GUI (PyQt6)
 
-Launch the custom-chrome dark studio GUI:
-
 ```bat
-cd /d "d:\Yt Downloader" && python gui.py
+python gui.py
 ```
 
 Highlights:
-- **Download URL**: Live platform detection, `Fetch Info` thumbnail & exact format inspector, `Full Video` / `Audio Only` / `Video Only` / `Split Both`, `MP4`/`MKV`/`WEBM`, clip range download, subtitles, SponsorBlock, browser/file cookies, speed limit, `Anti-403` Chrome impersonation, filename templates, and optional clipboard URL auto-paste.
+- **Download URL**: Auto-inspects pasted/dropped URLs, live platform badge & thumbnail preview, exact stream format selector, `Full Video` / `Audio Only` / `Video Only` / `Split Both`, `MP4`/`MKV`/`WEBM`, clip range download, subtitles, SponsorBlock, browser/file cookies, speed limit, `Anti-403` Chrome impersonation, filename templates, and clipboard URL auto-paste.
 - **Search YouTube**: Search by keyword and download Video, Audio, or Split Both.
 - **Batch Queue**: Sequential or parallel downloads from multi-line URL lists or `.txt` files.
 - **Local Extractor**: Drag & drop a local video to extract audio (with optional `loudnorm`), mute/trim clips, split audio + video, convert/resize (`mp4`/`mkv`/`webm`), merge separate video + audio tracks, or capture `.jpg` thumbnails.
@@ -27,14 +48,15 @@ Highlights:
 
 ```powershell
 # Inspect available formats and metadata
-python main.py info "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+python main.py info "https://youtu.be/dQw4w9WgXcQ"
 
 # List supported platforms (e.g. facebook, tiktok)
 python main.py platforms --filter facebook
 
-# Download Facebook / Instagram / YouTube video or clip
+# Download Facebook / Instagram / TikTok / YouTube short links
 python main.py download "https://fb.watch/EXAMPLE/" --quality 1080
-python main.py download "https://www.youtube.com/watch?v=VIDEO_ID" --clip-start 00:00:30 --clip-end 00:01:00 --sponsorblock
+python main.py download "https://vm.tiktok.com/EXAMPLE/" --mode both
+python main.py download "https://youtu.be/VIDEO_ID" --clip-start 00:00:30 --clip-end 00:01:00 --sponsorblock
 
 # Search YouTube and download top hit as MP3
 python main.py search "lofi chill beats" --download-first --mode audio --audio-format mp3
