@@ -16,8 +16,8 @@
         <span class="pro-pill">PRO</span>
       </div>
       <div class="header-right">
-        <span id="bridge-pill" class="bridge-pill offline" title="Browser Mode works standalone; click to auto-wake Pro Engine">Browser Mode</span>
-        <button id="btn-sites" class="icon-btn" title="Browse Supported Sites (1750+)">Sites</button>
+        <span id="bridge-pill" class="bridge-pill online" title="100% Standalone Chrome Mode ready — install & use directly">Chrome Direct</span>
+        <button id="btn-sites" class="icon-btn" title="Browse Supported Formats & Platforms">Sites</button>
         <button id="btn-sidepanel" class="icon-btn" title="Dock in Chrome Side Panel">Side</button>
         <button id="btn-popout" class="icon-btn" title="Open in Pop-out Studio Window">↗</button>
       </div>
@@ -35,19 +35,6 @@
 
     <!-- Main Scrollable Content -->
     <main class="content">
-      <!-- Browser Mode Info Banner (dismissible) -->
-      <div id="bridge-banner" class="bridge-banner hidden">
-        <div class="banner-text">
-          <strong>Browser Mode Ready (No Server Running)</strong>
-          <span>Direct <code>.mp4</code>/<code>.mp3</code> &amp; <b>Sniff</b> streams download right in Chrome. Run <code>companion\setup_auto_launch.bat</code> once for on-demand YouTube 4K &amp; FFmpeg.</span>
-        </div>
-        <div class="row-compact">
-          <button id="btn-copy-bridge" class="btn">Copy Setup</button>
-          <button id="btn-retry-bridge" class="btn accent">Wake Pro</button>
-          <button id="btn-dismiss-banner" class="btn" title="Dismiss banner">✕</button>
-        </div>
-      </div>
-
       <!-- PAGE 1: DOWNLOAD -->
       <section id="page-download" class="page active">
         <div class="card">
@@ -189,10 +176,10 @@
               <span>Destination &amp; Extras</span>
               <button id="btn-reset-prefs" class="btn mini-act" title="Reset options to defaults">Reset</button>
             </div>
-            <label class="field-label">Save Folder</label>
+            <label class="field-label">Downloads Subfolder (Optional)</label>
             <div class="row">
-              <input type="text" id="inp-output-dir" placeholder="Default downloads folder" />
-              <button id="btn-pick-folder" class="btn" title="Browse save folder via native picker">Browse</button>
+              <input type="text" id="inp-output-dir" placeholder="MediaStudio (inside Chrome Downloads)" />
+              <button id="btn-pick-folder" class="btn" title="Set Chrome Downloads subfolder">Subfolder</button>
             </div>
 
             <div class="grid-2-tight mt-6">
@@ -330,29 +317,29 @@
       <!-- PAGE 4: LOCAL EXTRACTOR -->
       <section id="page-local" class="page">
         <div id="local-drop-zone" class="card drop-card">
-          <div class="card-hdr"><span id="local-file-label">Drop a file here, browse disk path (fast), or upload</span></div>
+          <div class="card-hdr"><span id="local-file-label">Drop any video/audio file here or click Pick File (100% in Chrome)</span></div>
           <div class="row">
-            <input type="text" id="inp-local-path" placeholder="D:\path\to\video.mp4" />
+            <input type="text" id="inp-local-path" placeholder="Drop a video/audio file or click Pick File..." />
             <input type="file" id="inp-local-file" accept="video/*,audio/*" hidden />
-            <button id="btn-browse-local" class="btn" title="Pick disk path directly via native dialog (no upload needed)">Browse Disk</button>
-            <button id="btn-pick-local" class="btn" title="Pick via browser file upload">Upload File</button>
+            <button id="btn-browse-local" class="btn" title="Pick disk path directly (if Pro Engine active) or file picker">Pick Path</button>
+            <button id="btn-pick-local" class="btn primary" title="Choose any local video or audio file directly in Chrome">Pick File</button>
           </div>
           <div class="preset-bar">
             <span class="preset-label">Quick Action:</span>
-            <button id="preset-ext-mp3" class="chip-btn">Best MP3 (320k)</button>
+            <button id="preset-ext-mp3" class="chip-btn">Extract Audio</button>
             <button id="preset-ext-mute" class="chip-btn">Mute Video</button>
-            <button id="preset-ext-720" class="chip-btn">Resize 720p MP4</button>
+            <button id="preset-ext-720" class="chip-btn">Resize 720p</button>
             <button id="preset-ext-ring" class="chip-btn">0–30s Audio Clip</button>
           </div>
         </div>
 
         <div class="mode-grid-3" id="local-op-grid">
-          <button class="mode-card active" data-action="audio"><strong>Extract Audio</strong><span>MP3 / WAV / Loudnorm</span></button>
+          <button class="mode-card active" data-action="audio"><strong>Extract Audio</strong><span>WAV / WebM / Normalize</span></button>
           <button class="mode-card" data-action="video"><strong>Video Only / Clip</strong><span>Mute or Trim</span></button>
           <button class="mode-card" data-action="split"><strong>Split Both</strong><span>Audio + Muted</span></button>
-          <button class="mode-card" data-action="convert"><strong>Convert / Resize</strong><span>MP4 / MKV / WEBM</span></button>
+          <button class="mode-card" data-action="convert"><strong>Convert / Resize</strong><span>MP4 / WEBM / Scale</span></button>
           <button class="mode-card" data-action="merge"><strong>Merge Tracks</strong><span>Video + Audio</span></button>
-          <button class="mode-card" data-action="thumbnail"><strong>Thumbnail</strong><span>.JPG Frame</span></button>
+          <button class="mode-card" data-action="thumbnail"><strong>Thumbnail</strong><span>.PNG Frame</span></button>
         </div>
 
         <div class="card">
@@ -408,8 +395,9 @@
           </div>
 
           <div class="row mt-8">
-            <input type="text" id="inp-merge-audio" placeholder="Path to audio track to merge (.mp3/.m4a/.wav)..." disabled />
-            <button id="btn-browse-merge-audio" class="btn" disabled>Browse Audio</button>
+            <input type="text" id="inp-merge-audio" placeholder="Choose audio file to merge (.mp3/.m4a/.wav/.ogg)..." disabled />
+            <input type="file" id="inp-merge-audio-file" accept="audio/*" hidden />
+            <button id="btn-browse-merge-audio" class="btn" disabled>Pick Audio</button>
           </div>
         </div>
 

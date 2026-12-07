@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Media Studio PRO — Multi-Platform Downloader",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqWbeR5f1YfiZDDvM26OHRMvp3dbSNWL2x3K63mJXcKwgPJZmTI+IcBcMlgqKRcblZGodVpsEZOzUiVbT0x5lJRUaksW1fzyf43CoPqZffux7cmqtl63ASSUn3ojVHUxipr2pxVAlYRDdyESFGzH37dv0r24CtNNBdBxfBWuAwGaTFR9t241P0EbfaN7B2aMjSEesMxuRRJvo7B0fM3+CTIhpBfr1Fkx7N1+qsX6Y+ka5r50x6SzHqXb5SZDHfu28jT+4n7K5ivqM8o8Y97LMu5OUu6r6P/cbYjvpJhF597v3jMWp+iAlbPLgdTwwQeZSrDh+wxmLZmpGGQac/XnKwwIDAQAB",
-  "description": "Download videos, Reels, playlists, streams & audio from 1750+ sites with zero-bridge Browser Mode or on-demand FFmpeg Pro Engine.",
+  "description": "100% Standalone Chrome Downloader & Media Studio — inspect, sniff HLS/MP4, search YouTube, batch download & extract audio/thumbnails right in Chrome with zero PC setup.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",

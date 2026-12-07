@@ -281,11 +281,17 @@ function pollJobInBackground(jobId, notifyOnFinish = true) {
 
 const NATIVE_HOST = "com.mediastudiopro.bridge";
 
+function isHlsUrl(rawUrl) {
+  if (!rawUrl || !rawUrl.startsWith("http")) return false;
+  const lower = rawUrl.toLowerCase().split("#")[0];
+  return /\.m3u8($|\?)/.test(lower) || lower.includes("format=m3u8");
+}
+
 function isDirectDownloadableUrl(rawUrl) {
   if (!rawUrl || !rawUrl.startsWith("http")) return false;
   const lower = rawUrl.toLowerCase().split("#")[0];
   const pathOnly = lower.split("?")[0];
-  if (lower.includes(".m3u8") || lower.includes(".mpd")) return false;
+  if (isHlsUrl(rawUrl) || lower.includes(".mpd")) return false;
   if (/\.(mp4|webm|mov|m4v|mp3|m4a|aac|flac|opus|ogg|wav)$/.test(pathOnly)) return true;
   if (lower.includes("cdninstagram.com/") || lower.includes("fbcdn.net/") || lower.includes("video.twimg.com/")) {
     return true;
@@ -293,7 +299,381 @@ function isDirectDownloadableUrl(rawUrl) {
   return false;
 }
 
-async function fetchBridgeStatus(timeoutMs = 450) {
+function sanitizeFileName(name, fallbackExt = "") {
+  let clean = String(name || "media_download")
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 110);
+  if (!clean) clean = "media_download";
+  if (fallbackExt && !/\.[a-z0-9]{2,5}$/i.test(clean)) {
+    clean += fallbackExt.startsWith(".") ? fallbackExt : `.${fallbackExt}`;
+  }
+  return clean;
+}
+
+function buildChromeSubpath(subfolder, fileName) {
+  const safeFile = sanitizeFileName(fileName);
+  const sub = String(subfolder || "").trim();
+  if (!sub || sub.includes(":") || sub.startsWith("/") || sub.startsWith("\\")) {
+    return safeFile;
+  }
+  const parts = sub.split(/[\\/]+/).map((p) => p.replace(/[^a-zA-Z0-9 _.-]/g, "").trim()).filter((p) => p && p !== "." && p !== "..");
+  return parts.length ? `${parts.join("/")}/${safeFile}` : safeFile;
+}
+
+function formatDurationSec(sec) {
+  const n = Math.floor(Number(sec) || 0);
+  if (n <= 0) return "Unknown";
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
+  const s = n % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function extractBalancedJson(text, anchor) {
+  const idx = text.indexOf(anchor);
+  if (idx < 0) return null;
+  const start = text.indexOf("{", idx);
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < text.length && i < start + 1800000; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+    } else {
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(text.slice(start, i + 1));
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\\u0026/g, "&")
+    .replace(/\\\//g, "/");
+}
+
+function addUniqueStream(list, url, kind, label = "") {
+  if (!url || typeof url !== "string") return;
+  const cleaned = decodeHtmlEntities(url).trim();
+  if (!cleaned.startsWith("http")) return;
+  if (/\.(ts|m4s|jpg|jpeg|png|webp|gif|svg|css|js|vtt|srt)($|\?)/i.test(cleaned.split("?")[0])) return;
+  if (list.some((s) => s.url === cleaned)) return;
+  const detectedKind = kind || (isHlsUrl(cleaned) ? "HLS" : (/\.(mp3|m4a|wav|aac|opus|ogg)($|\?)/i.test(cleaned.split("?")[0]) ? "AUDIO" : "MP4"));
+  list.push({ url: cleaned, kind: detectedKind, label: label || `${detectedKind} Stream` });
+}
+
+async function inspectTabViaScripting(tabId) {
+  if (!tabId || tabId < 0) return null;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => {
+        const meta = (sel) => {
+          const el = document.querySelector(sel);
+          return el ? (el.getAttribute("content") || "").trim() : "";
+        };
+        const streams = [];
+        const add = (u, kind, label) => {
+          if (u && typeof u === "string" && u.startsWith("http") && !streams.some((x) => x.url === u)) {
+            streams.push({ url: u, kind, label: label || kind });
+          }
+        };
+        let durationSec = 0;
+        document.querySelectorAll("video, audio").forEach((el) => {
+          if (el.duration && Number.isFinite(el.duration) && el.duration > durationSec) durationSec = el.duration;
+          add(el.currentSrc || el.src, `DOM-${el.tagName.toLowerCase()}`);
+          el.querySelectorAll("source").forEach((s) => add(s.src, `DOM-${el.tagName.toLowerCase()}`));
+        });
+        document.querySelectorAll('meta[property="og:video"], meta[property="og:video:secure_url"], meta[name="twitter:player:stream"]').forEach((m) => {
+          add(m.content, "OG-VIDEO", "Page Video");
+        });
+        try {
+          performance.getEntriesByType("resource").forEach((r) => {
+            const n = r.name || "";
+            if (/\.(mp4|m3u8|webm|mp3|m4a)($|\?)/i.test(n) && !/range=|bytestart=/i.test(n)) {
+              add(n, n.includes(".m3u8") ? "HLS" : "NET-MEDIA", "Network Resource");
+            }
+          });
+        } catch {}
+        // Extract JSON-LD VideoObject or inline player media URLs (IG/TikTok/YT/X)
+        let title = meta('meta[property="og:title"]') || document.title || "";
+        let uploader = meta('meta[name="author"]') || meta('meta[property="og:site_name"]') || "";
+        let thumbnail = meta('meta[property="og:image"]');
+        document.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
+          try {
+            const obj = JSON.parse(s.textContent || "{}");
+            const arr = Array.isArray(obj) ? obj : [obj];
+            arr.forEach((item) => {
+              if (item && item.contentUrl) add(item.contentUrl, "JSON-LD", item.name || "Embedded Video");
+              if (item && item.thumbnailUrl && !thumbnail) thumbnail = Array.isArray(item.thumbnailUrl) ? item.thumbnailUrl[0] : item.thumbnailUrl;
+            });
+          } catch {}
+        });
+        const ytPlayer = window.ytInitialPlayerResponse;
+        if (ytPlayer && ytPlayer.videoDetails) {
+          const vd = ytPlayer.videoDetails;
+          if (vd.title) title = vd.title;
+          if (vd.author) uploader = vd.author;
+          if (vd.lengthSeconds) durationSec = Number(vd.lengthSeconds) || durationSec;
+          if (vd.thumbnail && vd.thumbnail.thumbnails && vd.thumbnail.thumbnails.length) {
+            thumbnail = vd.thumbnail.thumbnails[vd.thumbnail.thumbnails.length - 1].url;
+          }
+          const fmts = [
+            ...((ytPlayer.streamingData && ytPlayer.streamingData.formats) || []),
+            ...((ytPlayer.streamingData && ytPlayer.streamingData.adaptiveFormats) || [])
+          ];
+          fmts.forEach((f) => {
+            if (f && f.url) {
+              const isAudio = (f.mimeType || "").startsWith("audio/");
+              const q = f.qualityLabel || (isAudio ? `${Math.round((f.bitrate || 128000) / 1000)}k Audio` : `itag ${f.itag}`);
+              add(f.url, isAudio ? "AUDIO" : "MP4", `YT ${q}`);
+            }
+          });
+        }
+        return { title, uploader, thumbnail, durationSec, streams: streams.slice(0, 25) };
+      }
+    });
+    const merged = { title: "", uploader: "", thumbnail: "", durationSec: 0, streams: [] };
+    for (const frame of results || []) {
+      const r = frame.result;
+      if (!r) continue;
+      if (!merged.title && r.title) merged.title = r.title;
+      if (!merged.uploader && r.uploader) merged.uploader = r.uploader;
+      if (!merged.thumbnail && r.thumbnail) merged.thumbnail = r.thumbnail;
+      if (r.durationSec > merged.durationSec) merged.durationSec = r.durationSec;
+      for (const s of (r.streams || [])) {
+        addUniqueStream(merged.streams, s.url, s.kind, s.label);
+      }
+    }
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchOembedMeta(url) {
+  let oembedUrl = null;
+  const host = (() => { try { return new URL(url).hostname.toLowerCase(); } catch { return ""; } })();
+  if (host.includes("youtube") || host.includes("youtu.be")) {
+    oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`;
+  } else if (host.includes("vimeo.com")) {
+    oembedUrl = `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(url)}`;
+  } else if (host.includes("soundcloud.com")) {
+    oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(url)}`;
+  }
+  if (!oembedUrl) return null;
+  try {
+    const r = await fetch(oembedUrl);
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+function collectPlaylistFromYtData(ytData) {
+  const entries = [];
+  const seen = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || entries.length >= 60) return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    const pr = node.playlistVideoRenderer || node.playlistPanelVideoRenderer;
+    if (pr && pr.videoId && !seen.has(pr.videoId)) {
+      seen.add(pr.videoId);
+      const tRuns = pr.title && (pr.title.simpleText || (pr.title.runs && pr.title.runs.map((x) => x.text).join("")));
+      const dTxt = pr.lengthText && (pr.lengthText.simpleText || (pr.lengthText.runs && pr.lengthText.runs[0] && pr.lengthText.runs[0].text));
+      entries.push({
+        url: `https://www.youtube.com/watch?v=${pr.videoId}`,
+        title: tRuns || pr.videoId,
+        duration_text: dTxt || "--:--"
+      });
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(ytData);
+  return entries;
+}
+
+async function browserInspectUrl(url, preferredTabId = null) {
+  const streams = [];
+  let title = "";
+  let uploader = "";
+  let thumbnail = "";
+  let durationSec = 0;
+  let playlistEntries = [];
+
+  if (isDirectDownloadableUrl(url) || isHlsUrl(url)) {
+    const guessName = (() => { try { return new URL(url).pathname.split("/").filter(Boolean).pop() || "Direct Stream"; } catch { return "Direct Stream"; } })();
+    addUniqueStream(streams, url, isHlsUrl(url) ? "HLS" : "MP4", guessName);
+    title = guessName;
+  }
+
+  // 1. Check live captured network streams for matching tab or preferred active tab
+  let matchedTabId = null;
+  try {
+    const tabs = await chrome.tabs.query({});
+    const exact = tabs.find((t) => t.url && (t.url === url || t.url.split("#")[0] === url.split("#")[0]));
+    matchedTabId = exact ? exact.id : preferredTabId;
+  } catch {}
+
+  if (matchedTabId && TAB_STREAMS.has(matchedTabId)) {
+    for (const s of TAB_STREAMS.get(matchedTabId)) {
+      addUniqueStream(streams, s.url, s.kind, `${s.kind} Captured Stream`);
+    }
+  }
+
+  // 2. Inspect active/matched Chrome tab DOM if available
+  if (matchedTabId && !isDirectDownloadableUrl(url) && !isHlsUrl(url)) {
+    const domInfo = await inspectTabViaScripting(matchedTabId);
+    if (domInfo) {
+      title = title || domInfo.title;
+      uploader = uploader || domInfo.uploader;
+      thumbnail = thumbnail || domInfo.thumbnail;
+      durationSec = domInfo.durationSec || durationSec;
+      for (const s of domInfo.streams) addUniqueStream(streams, s.url, s.kind, s.label);
+    }
+  }
+
+  // 3. Fallback / enrich via background fetch (oEmbed + HTML scan) for pasted URLs
+  if (!isDirectDownloadableUrl(url) && !isHlsUrl(url)) {
+    const oembed = await fetchOembedMeta(url);
+    if (oembed) {
+      title = title || oembed.title || "";
+      uploader = uploader || oembed.author_name || "";
+      thumbnail = thumbnail || oembed.thumbnail_url || "";
+    }
+    try {
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 5500);
+      const r = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(tid);
+      const ct = (r.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("text/html") && r.ok) {
+        const html = (await r.text()).slice(0, 650000);
+        const pickMeta = (prop) => {
+          const m = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, "i"))
+            || html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, "i"));
+          return m ? decodeHtmlEntities(m[1]) : "";
+        };
+        if (!title) {
+          const tMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+          title = pickMeta("og:title") || (tMatch ? decodeHtmlEntities(tMatch[1].trim()) : "");
+        }
+        if (!thumbnail) thumbnail = pickMeta("og:image");
+        if (!uploader) uploader = pickMeta("author") || pickMeta("og:site_name");
+        const ogVid = pickMeta("og:video:secure_url") || pickMeta("og:video");
+        if (ogVid) addUniqueStream(streams, ogVid, isHlsUrl(ogVid) ? "HLS" : "MP4", "OpenGraph Video");
+
+        const ytPlayer = extractBalancedJson(html, "ytInitialPlayerResponse =");
+        if (ytPlayer && ytPlayer.videoDetails) {
+          const vd = ytPlayer.videoDetails;
+          if (!title && vd.title) title = vd.title;
+          if (!uploader && vd.author) uploader = vd.author;
+          if (!durationSec && vd.lengthSeconds) durationSec = Number(vd.lengthSeconds) || 0;
+          if (!thumbnail && vd.thumbnail && vd.thumbnail.thumbnails && vd.thumbnail.thumbnails.length) {
+            thumbnail = vd.thumbnail.thumbnails[vd.thumbnail.thumbnails.length - 1].url;
+          }
+          const fmts = [
+            ...((ytPlayer.streamingData && ytPlayer.streamingData.formats) || []),
+            ...((ytPlayer.streamingData && ytPlayer.streamingData.adaptiveFormats) || [])
+          ];
+          fmts.forEach((f) => {
+            if (f && f.url) {
+              const isAud = (f.mimeType || "").startsWith("audio/");
+              const q = f.qualityLabel || (isAud ? `${Math.round((f.bitrate || 128000) / 1000)}k Audio` : `itag ${f.itag}`);
+              addUniqueStream(streams, f.url, isAud ? "AUDIO" : "MP4", `YT ${q}`);
+            }
+          });
+        }
+        const ytData = extractBalancedJson(html, "ytInitialData =");
+        if (ytData) {
+          playlistEntries = collectPlaylistFromYtData(ytData);
+        }
+
+        const rawMediaMatches = html.match(/https?:\/\/[^"'\\\s<>]+?\.(?:mp4|m3u8|webm|mp3|m4a)(?:\?[^"'\\\s<>]*)?/gi) || [];
+        rawMediaMatches.slice(0, 20).forEach((mUrl) => addUniqueStream(streams, mUrl, null, "Embedded Media"));
+      }
+    } catch {}
+  }
+
+  return {
+    ok: true,
+    title: title || url,
+    uploader: uploader || detectPlatformSimple(url).toUpperCase(),
+    duration_text: formatDurationSec(durationSec),
+    thumbnail_data_url: thumbnail || "",
+    streams: streams.slice(0, 25),
+    formats: streams.slice(0, 25).map((s) => ({ id: s.url, label: `[${s.kind}] ${s.label}` })),
+    available_resolutions: streams.slice(0, 4).map((s) => s.kind),
+    is_playlist: playlistEntries.length > 1,
+    entry_count: playlistEntries.length,
+    playlist_entries: playlistEntries
+  };
+}
+
+async function browserSearchYouTube(query, limit = 10) {
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAQ%253D%253D`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`YouTube HTTP ${r.status}`);
+  const html = await r.text();
+  const data = extractBalancedJson(html, "ytInitialData =");
+  if (!data) throw new Error("Could not parse YouTube search results");
+
+  const results = [];
+  const seen = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || results.length >= limit) return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    const vr = node.videoRenderer;
+    if (vr && vr.videoId && !seen.has(vr.videoId)) {
+      seen.add(vr.videoId);
+      const tRuns = vr.title && (vr.title.simpleText || (vr.title.runs && vr.title.runs.map((x) => x.text).join("")));
+      const cRuns = vr.ownerText && vr.ownerText.runs && vr.ownerText.runs.map((x) => x.text).join("");
+      const dTxt = vr.lengthText && (vr.lengthText.simpleText || (vr.lengthText.runs && vr.lengthText.runs[0] && vr.lengthText.runs[0].text));
+      const thumbs = (vr.thumbnail && vr.thumbnail.thumbnails) || [];
+      results.push({
+        url: `https://www.youtube.com/watch?v=${vr.videoId}`,
+        title: tRuns || vr.videoId,
+        channel: cRuns || "YouTube",
+        duration_text: dTxt || "LIVE",
+        thumbnail: thumbs.length ? thumbs[thumbs.length - 1].url : ""
+      });
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(data);
+  return results;
+}
+
+async function fetchBridgeStatus(timeoutMs = 350) {
   const ctrl = new AbortController();
   const tid = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -308,7 +688,7 @@ async function fetchBridgeStatus(timeoutMs = 450) {
   }
 }
 
-async function pingBridge(timeoutMs = 450) {
+async function pingBridge(timeoutMs = 350) {
   const res = await fetchBridgeStatus(timeoutMs);
   return res.ok;
 }
@@ -331,30 +711,49 @@ async function wakeViaNativeHost(idleSeconds = 300) {
 async function ensureBridgeOnline(idleSeconds = 300) {
   if (await pingBridge()) return true;
   if (await wakeViaNativeHost(idleSeconds)) {
-    return await pingBridge(2500);
+    return await pingBridge(2000);
   }
   return false;
 }
 
 async function getBridgeStatusWithWake(allowWake = false, idleSeconds = 300) {
-  const initial = await fetchBridgeStatus(450);
+  const initial = await fetchBridgeStatus(350);
   if (initial.ok) return initial;
   if (!allowWake) return { ok: false, data: null };
   const woke = await wakeViaNativeHost(idleSeconds);
   if (!woke) return { ok: false, data: null };
-  return fetchBridgeStatus(2000);
+  return fetchBridgeStatus(1500);
 }
 
-async function directChromeDownload(url) {
-  const downloadId = await chrome.downloads.download({ url, saveAs: false });
+async function directChromeDownload(url, opts = {}) {
+  let rawName = opts.filename || "";
+  if (!rawName) {
+    try {
+      const u = new URL(url);
+      rawName = u.pathname.split("/").filter(Boolean).pop() || u.hostname;
+    } catch {
+      rawName = "media_download";
+    }
+  }
+  const urlExtMatch = (url.split("?")[0].split("#")[0] || "").match(/\.(mp4|webm|mov|m4v|mp3|m4a|aac|flac|opus|ogg|wav|png|jpg|ts)$/i);
+  const ext = urlExtMatch ? `.${urlExtMatch[1].toLowerCase()}` : (opts.fallbackExt || ".mp4");
+  const subpath = buildChromeSubpath(opts.subfolder, sanitizeFileName(rawName, ext));
+  const downloadOpts = { url, saveAs: false };
+  if (subpath) downloadOpts.filename = subpath;
+  const downloadId = await chrome.downloads.download(downloadOpts);
   const now = new Date().toISOString().slice(0, 16).replace("T", " ");
-  let name = "Direct Stream";
-  try {
-    const u = new URL(url);
-    name = u.pathname.split("/").filter(Boolean).pop() || u.hostname;
-  } catch {}
-  await appendLocalHistory([{ label: "Chrome DL", path: name, url, title: name, created_at: now }], `dl-${downloadId}`);
-  return { downloadId, name };
+  await appendLocalHistory(
+    [{
+      label: opts.label || "Chrome DL",
+      path: subpath,
+      downloadId,
+      url: opts.pageUrl || url,
+      title: opts.title || subpath,
+      created_at: now
+    }],
+    `dl-${downloadId}`
+  );
+  return { downloadId, name: subpath };
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -385,24 +784,51 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       ? "both"
       : "video";
 
+  const saved = await chrome.storage.local.get({ ms_settings: {} });
+  const s = saved.ms_settings || {};
+
   try {
-    const bridgeUp = await ensureBridgeOnline();
+    const bridgeUp = await pingBridge(300);
     if (!bridgeUp) {
-      const candidate = isDirectDownloadableUrl(targetUrl)
-        ? targetUrl
-        : ((tab && (TAB_STREAMS.get(tab.id) || []).find((s) => isDirectDownloadableUrl(s.url))) || {}).url;
+      let candidate = isDirectDownloadableUrl(targetUrl) ? targetUrl : null;
+      let candidateTitle = (tab && tab.title) || "";
+      if (!candidate) {
+        const inspected = await browserInspectUrl(targetUrl, tab && tab.id);
+        candidateTitle = inspected.title || candidateTitle;
+        const directHit = (inspected.streams || []).find((st) => isDirectDownloadableUrl(st.url));
+        if (directHit) {
+          candidate = directHit.url;
+        } else {
+          const hlsHit = (inspected.streams || []).find((st) => isHlsUrl(st.url));
+          if (hlsHit || isHlsUrl(targetUrl)) {
+            const hlsUrl = hlsHit ? hlsHit.url : targetUrl;
+            chrome.windows.create({
+              url: chrome.runtime.getURL(`popup.html?studio=1&autoDl=${encodeURIComponent(hlsUrl)}`),
+              type: "popup",
+              width: 960,
+              height: 760
+            });
+            return;
+          }
+        }
+      }
       if (candidate) {
-        const { name } = await directChromeDownload(candidate);
+        const { name } = await directChromeDownload(candidate, {
+          subfolder: s.output_dir || "",
+          title: candidateTitle,
+          pageUrl: targetUrl
+        });
         setBadge("OK", "#10b981");
         setTimeout(() => setBadge("", "#3b6ef6"), 3500);
         notify("Media Studio — Saved in Chrome", name.slice(0, 70));
         return;
       }
-      throw new Error("NO_BRIDGE");
+      setBadge("...", "#3b6ef6");
+      setTimeout(() => setBadge("", "#3b6ef6"), 3000);
+      notify("Media Studio — No Direct Video Found", "Play the video and click Sniff inside the extension.");
+      return;
     }
 
-    const saved = await chrome.storage.local.get({ ms_settings: {} });
-    const s = saved.ms_settings || {};
     const sendCookies = s.use_chrome_cookies !== false;
     const cookiesTxt = sendCookies ? await exportNetscapeCookies(targetUrl) : "";
 
@@ -440,13 +866,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const { job_id } = await resp.json();
     await chrome.storage.local.set({ ms_active_job_id: job_id });
     pollJobInBackground(job_id, true);
-  } catch {
-    setBadge("INFO", "#3b82f6");
-    setTimeout(() => setBadge("", "#3b6ef6"), 3500);
-    notify(
-      "Pro Engine Needed for This Site",
-      "Run companion\\setup_auto_launch.bat once so Chrome wakes the Pro Engine automatically on demand."
-    );
+  } catch (err) {
+    setBadge("ERR", "#ef4444");
+    setTimeout(() => setBadge("", "#3b6ef6"), 4000);
+    notify("Media Studio — Error", (err && err.message) || "Download failed");
   }
 });
 
@@ -459,11 +882,43 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     ensureBridgeOnline().then((ok) => sendResponse({ ok }));
     return true;
   }
+  if (msg.type === "browserInspectUrl") {
+    browserInspectUrl(msg.url, msg.tabId || null)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+  if (msg.type === "browserSearchYouTube") {
+    browserSearchYouTube(msg.query, msg.limit || 10)
+      .then((results) => sendResponse({ ok: true, results }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
   if (msg.type === "browserDirectDownload") {
-    directChromeDownload(msg.url)
+    directChromeDownload(msg.url, msg.options || {})
       .then((res) => sendResponse({ ok: true, ...res }))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
+  }
+  if (msg.type === "recordBrowserHistory") {
+    appendLocalHistory(msg.entries || [], msg.jobId || "")
+      .then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "revealDownload" && msg.downloadId) {
+    chrome.downloads.show(msg.downloadId);
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "openDownload" && msg.downloadId) {
+    chrome.downloads.open(msg.downloadId).catch(() => chrome.downloads.show(msg.downloadId));
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "openDefaultDownloads") {
+    chrome.downloads.showDefaultFolder();
+    sendResponse({ ok: true });
+    return false;
   }
   if (msg.type === "getCookiesForUrl") {
     exportNetscapeCookies(msg.url).then((cookiesTxt) => sendResponse({ cookiesTxt }));
@@ -504,36 +959,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "sniffPageMedia") {
     const netStreams = (TAB_STREAMS.get(msg.tabId) || []).map(({ url, kind }) => ({ url, kind }));
-    chrome.scripting.executeScript({
-      target: { tabId: msg.tabId, allFrames: true },
-      func: () => {
-        const found = [];
-        const add = (u, kind) => {
-          if (u && typeof u === "string" && u.startsWith("http") && !found.some((x) => x.url === u)) {
-            found.push({ url: u, kind });
-          }
-        };
-        document.querySelectorAll("video, audio").forEach((el) => {
-          add(el.currentSrc || el.src, `DOM-${el.tagName.toLowerCase()}`);
-          el.querySelectorAll("source").forEach((s) => add(s.src, `DOM-${el.tagName.toLowerCase()}`));
-        });
-        document.querySelectorAll('meta[property="og:video"], meta[property="og:video:secure_url"]').forEach((m) => {
-          add(m.content, "OG-VIDEO");
-        });
-        return found.slice(0, 15);
-      }
-    }).then((results) => {
-      const domMedia = [];
-      for (const frame of results || []) {
-        for (const item of (frame.result || [])) {
-          if (!domMedia.some((x) => x.url === item.url)) domMedia.push(item);
-        }
-      }
+    inspectTabViaScripting(msg.tabId).then((domInfo) => {
       const merged = [...netStreams];
-      for (const item of domMedia) {
+      for (const item of ((domInfo && domInfo.streams) || [])) {
         if (!merged.some((x) => x.url === item.url)) merged.push(item);
       }
-      sendResponse({ media: merged.slice(0, 25) });
+      sendResponse({ media: merged.slice(0, 30) });
     }).catch(() => sendResponse({ media: netStreams }));
     return true;
   }

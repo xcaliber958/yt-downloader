@@ -188,52 +188,230 @@ async function persistBatchQueue() {
   await chrome.storage.local.set({ ms_batch_urls: $("inp-batch-urls").value });
 }
 
-let bannerDismissed = false;
+const SESSION_BLOBS = new Map();
+let mergeAudioFile = null;
+let standaloneCancelFlag = false;
+let lastInspectedData = null;
+
+function sendBgMessage(msg) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(msg, (resp) => {
+      if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
+      else resolve(resp || { ok: false });
+    });
+  });
+}
+
+function isHlsUrl(rawUrl) {
+  if (!rawUrl || !rawUrl.startsWith("http")) return false;
+  const lower = rawUrl.toLowerCase().split("#")[0];
+  return /\.m3u8($|\?)/.test(lower) || lower.includes("format=m3u8");
+}
 
 function isDirectDownloadableUrl(rawUrl) {
   if (!rawUrl || !rawUrl.startsWith("http")) return false;
   const lower = rawUrl.toLowerCase().split("#")[0];
   const pathOnly = lower.split("?")[0];
-  if (lower.includes(".m3u8") || lower.includes(".mpd")) return false;
+  if (isHlsUrl(rawUrl) || lower.includes(".mpd")) return false;
   if (/\.(mp4|webm|mov|m4v|mp3|m4a|aac|flac|opus|ogg|wav)$/.test(pathOnly)) return true;
   return lower.includes("cdninstagram.com/") || lower.includes("fbcdn.net/") || lower.includes("video.twimg.com/");
 }
 
+function sanitizeLocalFilename(name, fallbackExt = "") {
+  let clean = String(name || "media_export")
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 110);
+  if (!clean) clean = "media_export";
+  if (fallbackExt && !/\.[a-z0-9]{2,5}$/i.test(clean)) {
+    clean += fallbackExt.startsWith(".") ? fallbackExt : `.${fallbackExt}`;
+  }
+  return clean;
+}
+
+function buildChromeSubpath(subfolder, fileName) {
+  const safeFile = sanitizeLocalFilename(fileName);
+  const sub = String(subfolder || "").trim();
+  if (!sub || sub.includes(":") || sub.startsWith("/") || sub.startsWith("\\")) {
+    return safeFile;
+  }
+  const parts = sub.split(/[\\/]+/).map((p) => p.replace(/[^a-zA-Z0-9 _.-]/g, "").trim()).filter((p) => p && p !== "." && p !== "..");
+  return parts.length ? `${parts.join("/")}/${safeFile}` : safeFile;
+}
+
+async function saveBlobToChromeDownloads(blob, fileName, meta = {}) {
+  const blobUrl = URL.createObjectURL(blob);
+  const subfolder = $("inp-output-dir").value.trim();
+  const subpath = buildChromeSubpath(subfolder, fileName);
+  const dlOpts = { url: blobUrl, saveAs: false };
+  if (subpath) dlOpts.filename = subpath;
+  const downloadId = await chrome.downloads.download(dlOpts);
+  SESSION_BLOBS.set(subpath, blobUrl);
+  const now = new Date().toISOString().slice(0, 16).replace("T", " ");
+  await addHistoryEntries(
+    [{
+      label: meta.label || "Chrome Export",
+      path: subpath,
+      downloadId,
+      url: meta.pageUrl || "",
+      title: meta.title || subpath,
+      created_at: now
+    }],
+    meta.jobId || `dl-${downloadId}`
+  );
+  return { downloadId, path: subpath, blobUrl };
+}
+
+async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "", pageUrl = "") {
+  standaloneCancelFlag = false;
+  setStatus(-1, "Parsing HLS playlist...");
+  appendLog(`HLS fetch: ${m3u8Url}`);
+
+  const resolveUrl = (base, rel) => {
+    try { return new URL(rel, base).href; } catch { return rel; }
+  };
+
+  let mediaUrl = m3u8Url;
+  let playlistText = await (await fetch(mediaUrl)).text();
+
+  // Handle Master Playlist -> pick variant matching quality preference
+  if (playlistText.includes("#EXT-X-STREAM-INF")) {
+    const lines = playlistText.split(/\r?\n/);
+    const variants = [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i].trim();
+      if (ln.startsWith("#EXT-X-STREAM-INF:")) {
+        const bwMatch = ln.match(/BANDWIDTH=(\d+)/i);
+        const resMatch = ln.match(/RESOLUTION=\d+x(\d+)/i);
+        let nextUri = "";
+        for (let j = i + 1; j < lines.length; j++) {
+          const cand = lines[j].trim();
+          if (cand && !cand.startsWith("#")) { nextUri = cand; break; }
+        }
+        if (nextUri) {
+          variants.push({
+            bandwidth: bwMatch ? parseInt(bwMatch[1], 10) : 0,
+            height: resMatch ? parseInt(resMatch[1], 10) : 0,
+            url: resolveUrl(mediaUrl, nextUri)
+          });
+        }
+      }
+    }
+    if (variants.length) {
+      variants.sort((a, b) => (b.height - a.height) || (b.bandwidth - a.bandwidth));
+      const targetH = parseInt(qualityPref, 10);
+      const picked = (!Number.isNaN(targetH) && variants.find((v) => v.height > 0 && v.height <= targetH)) || variants[0];
+      mediaUrl = picked.url;
+      appendLog(`Selected HLS variant: ${picked.height ? picked.height + "p" : "Best"}`);
+      playlistText = await (await fetch(mediaUrl)).text();
+    }
+  }
+
+  // Parse Media Playlist segments, optional fMP4 init map, and optional AES-128 key
+  const lines = playlistText.split(/\r?\n/);
+  let initUrl = null;
+  let keySpec = null;
+  const segments = [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i].trim();
+    if (!ln) continue;
+    if (ln.startsWith("#EXT-X-MAP:")) {
+      const m = ln.match(/URI="([^"]+)"/i);
+      if (m) initUrl = resolveUrl(mediaUrl, m[1]);
+    } else if (ln.startsWith("#EXT-X-KEY:")) {
+      const methodM = ln.match(/METHOD=([A-Z0-9-]+)/i);
+      const uriM = ln.match(/URI="([^"]+)"/i);
+      const ivM = ln.match(/IV=0x([0-9a-fA-F]+)/i);
+      if (methodM && methodM[1] === "AES-128" && uriM) {
+        keySpec = { uri: resolveUrl(mediaUrl, uriM[1]), ivHex: ivM ? ivM[1] : null };
+      }
+    } else if (!ln.startsWith("#")) {
+      segments.push(resolveUrl(mediaUrl, ln));
+    }
+  }
+  if (!segments.length) throw new Error("HLS playlist has no downloadable segments.");
+
+  let cryptoKey = null;
+  if (keySpec) {
+    const rawKey = await (await fetch(keySpec.uri)).arrayBuffer();
+    cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-CBC" }, false, ["decrypt"]);
+  }
+
+  const buffers = new Array(segments.length);
+  const initBuf = initUrl ? await (await fetch(initUrl)).arrayBuffer() : null;
+  let doneCount = 0;
+  let cursor = 0;
+  const workers = Math.min(6, segments.length);
+
+  const workerFn = async () => {
+    while (cursor < segments.length) {
+      if (standaloneCancelFlag) throw new Error("Cancelled");
+      const idx = cursor++;
+      const res = await fetch(segments[idx]);
+      if (!res.ok) throw new Error(`Segment ${idx + 1} HTTP ${res.status}`);
+      let buf = await res.arrayBuffer();
+      if (cryptoKey) {
+        const iv = new Uint8Array(16);
+        if (keySpec.ivHex) {
+          const padded = keySpec.ivHex.padStart(32, "0").slice(-32);
+          for (let b = 0; b < 16; b++) iv[b] = parseInt(padded.slice(b * 2, b * 2 + 2), 16);
+        } else {
+          new DataView(iv.buffer).setUint32(12, idx, false);
+        }
+        buf = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, cryptoKey, buf);
+      }
+      buffers[idx] = buf;
+      doneCount++;
+      const pct = Math.min(96, Math.round((doneCount / segments.length) * 95));
+      setStatus(pct, `Downloading HLS ${doneCount}/${segments.length} segments...`);
+    }
+  };
+
+  await Promise.all(Array.from({ length: workers }, workerFn));
+
+  const parts = initBuf ? [initBuf, ...buffers] : buffers;
+  const isFmp4 = Boolean(initBuf);
+  const mime = isFmp4 ? "video/mp4" : "video/mp2t";
+  const ext = isFmp4 ? ".mp4" : ".ts";
+  const baseName = sanitizeLocalFilename(titleHint || "hls_stream", ext);
+  const blob = new Blob(parts, { type: mime });
+  const saved = await saveBlobToChromeDownloads(blob, baseName, {
+    label: isFmp4 ? "HLS MP4" : "HLS TS",
+    pageUrl: pageUrl || m3u8Url,
+    title: titleHint || baseName
+  });
+  setStatus(100, "Saved via Chrome Downloads");
+  appendLog(`Saved HLS (${segments.length} segments): ${saved.path}`);
+  return saved;
+}
+
 async function checkBridge(allowWake = false) {
   const pill = $("bridge-pill");
-  const banner = $("bridge-banner");
   try {
-    const res = await new Promise((resolve) => {
-      chrome.runtime.sendMessage(
-        { type: "getBridgeStatus", allowWake: Boolean(allowWake) },
-        (resp) => resolve(chrome.runtime.lastError ? { ok: false } : (resp || { ok: false }))
-      );
-    });
-    if (!res || !res.ok || !res.data) throw new Error();
-    const data = res.data;
-
-    const wasOffline = !bridgeOnline;
-    bridgeOnline = true;
-    pill.textContent = data.auto_exit_seconds > 0
-      ? `Pro Auto (${data.site_count})`
-      : `Pro Engine (${data.site_count})`;
-    pill.className = "bridge-pill online";
-    banner.classList.add("hidden");
-    if (!$("inp-output-dir").value.trim()) {
-      $("inp-output-dir").value = data.default_output_dir;
-      lastOutputDir = data.default_output_dir;
+    const res = await sendBgMessage({ type: "getBridgeStatus", allowWake: Boolean(allowWake) });
+    if (res && res.ok && res.data) {
+      const data = res.data;
+      const wasOffline = !bridgeOnline;
+      bridgeOnline = true;
+      pill.textContent = data.auto_exit_seconds > 0
+        ? `Pro Auto (${data.site_count})`
+        : `Pro Engine (${data.site_count})`;
+      pill.className = "bridge-pill online";
+      if (!$("inp-output-dir").value.trim() && data.default_output_dir) {
+        $("inp-output-dir").value = data.default_output_dir;
+        lastOutputDir = data.default_output_dir;
+      }
+      if (wasOffline && $("url-input").value.trim() && !lastInspectedUrl) {
+        if (detectPlatform($("url-input").value) !== "other") fetchInfo(true);
+      }
+      return true;
     }
-    if (wasOffline && $("url-input").value.trim() && !lastInspectedUrl) {
-      if (detectPlatform($("url-input").value) !== "other") fetchInfo(true);
-    }
-    return true;
-  } catch {
-    bridgeOnline = false;
-    pill.textContent = "Browser Mode";
-    pill.className = "bridge-pill offline";
-    if (!bannerDismissed) banner.classList.remove("hidden");
-    return false;
-  }
+  } catch {}
+  bridgeOnline = false;
+  pill.textContent = "Chrome Direct";
+  pill.className = "bridge-pill online";
+  return false;
 }
 
 function startBridgeWatcher() {
@@ -241,7 +419,6 @@ function startBridgeWatcher() {
     clearInterval(bridgeWatchTimer);
     bridgeWatchTimer = null;
   }
-  // Keep Browser Mode zero-server and silent; user can wake on-demand via Wake Pro, pill click, or action button.
 }
 
 async function refreshSniffCount(tabId) {
@@ -458,11 +635,23 @@ function renderHistory(items, filterText = "") {
     playBtn.textContent = "Play";
     playBtn.onclick = (e) => {
       e.stopPropagation();
-      fetch(`${BRIDGE_URL}/api/open-file`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: fullPath })
-      });
+      if (bridgeOnline) {
+        fetch(`${BRIDGE_URL}/api/open-file`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: fullPath })
+        });
+      } else if (SESSION_BLOBS.has(fullPath) || isAudioPreview || isVideoPreview) {
+        if (SESSION_BLOBS.has(fullPath)) {
+          openInlinePreview(fullPath, fileName, isAudioPreview);
+        } else if (entry.downloadId) {
+          sendBgMessage({ type: "openDownload", downloadId: entry.downloadId });
+        } else {
+          showToast("Click Folder to reveal saved file.");
+        }
+      } else if (entry.downloadId) {
+        sendBgMessage({ type: "openDownload", downloadId: entry.downloadId });
+      }
     };
 
     const folderBtn = document.createElement("button");
@@ -470,11 +659,17 @@ function renderHistory(items, filterText = "") {
     folderBtn.textContent = "Folder";
     folderBtn.onclick = (e) => {
       e.stopPropagation();
-      fetch(`${BRIDGE_URL}/api/open-folder`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: fullPath })
-      });
+      if (bridgeOnline) {
+        fetch(`${BRIDGE_URL}/api/open-folder`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: fullPath })
+        });
+      } else if (entry.downloadId) {
+        sendBgMessage({ type: "revealDownload", downloadId: entry.downloadId });
+      } else {
+        sendBgMessage({ type: "openDefaultDownloads" });
+      }
     };
 
     if (entry.url) {
@@ -515,14 +710,17 @@ function closeInlinePreview() {
 }
 
 function openInlinePreview(filePath, fileName, isAudio) {
-  if (!bridgeOnline) return showToast("Start companion bridge to preview files.");
+  const localBlobUrl = SESSION_BLOBS.get(filePath);
+  if (!bridgeOnline && !localBlobUrl) {
+    return showToast("Use Folder / Play to open saved Chrome downloads.");
+  }
   const bar = $("export-player-bar");
   const au = $("preview-audio");
   const vid = $("preview-video");
   au.pause();
   vid.pause();
 
-  const streamUrl = `${BRIDGE_URL}/api/stream?path=${encodeURIComponent(filePath)}`;
+  const streamUrl = localBlobUrl || `${BRIDGE_URL}/api/stream?path=${encodeURIComponent(filePath)}`;
   $("preview-title").textContent = fileName;
   if (isAudio) {
     vid.classList.add("hidden");
@@ -583,14 +781,56 @@ async function addHistoryEntries(entries, jobId = "") {
   renderHistory(cachedHistory, $("inp-history-filter").value);
 }
 
+async function getActiveTabIdSafe() {
+  return new Promise((resolve) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      resolve((tabs && tabs[0] && tabs[0].id) || null);
+    });
+  });
+}
+
+function renderInspectedInfo(data) {
+  $("info-skeleton").classList.add("hidden");
+  $("info-preview").classList.remove("hidden");
+  $("info-title").textContent = data.title || "Media";
+  const fmtCount = (data.formats || []).length;
+  $("info-sub").textContent = `${data.uploader || "Source"} • ${fmtCount} stream${fmtCount === 1 ? "" : "s"}`;
+
+  const chips = $("info-chips");
+  chips.innerHTML = "";
+  const chipLabels = [];
+  if (data.duration_text && data.duration_text !== "Unknown") chipLabels.push(data.duration_text);
+  if (data.is_playlist) chipLabels.push(`Playlist (${data.entry_count})`);
+  (data.available_resolutions || []).slice(0, 4).forEach((r) => chipLabels.push(r));
+  chipLabels.forEach((lbl) => {
+    const chip = document.createElement("span");
+    chip.className = "res-chip";
+    chip.textContent = lbl;
+    chips.appendChild(chip);
+  });
+
+  if (data.thumbnail_data_url) {
+    $("info-thumb").src = data.thumbnail_data_url;
+    $("info-thumb").classList.remove("hidden");
+  } else {
+    $("info-thumb").classList.add("hidden");
+  }
+
+  const sel = $("sel-format-id");
+  sel.innerHTML = '<option value="">Auto (Recommended)</option>';
+  (data.formats || []).forEach((f) => {
+    const opt = document.createElement("option");
+    opt.value = f.id;
+    opt.textContent = f.label;
+    sel.appendChild(opt);
+  });
+  renderPlaylistDrawer(data.is_playlist ? (data.playlist_entries || []) : []);
+}
+
 async function fetchInfo(silent = false) {
   const url = $("url-input").value.trim();
   if (!url) {
     if (!silent) showToast("Enter a URL first.");
-    return;
-  }
-  if (!bridgeOnline) {
-    if (!silent) showToast("Start companion/start_bridge.bat first.");
     return;
   }
   lastInspectedUrl = url;
@@ -598,51 +838,25 @@ async function fetchInfo(silent = false) {
   $("info-skeleton").classList.remove("hidden");
   setStatus(-1, "Inspecting URL...");
   try {
-    const cookies_txt = await getCookiesFor(url);
-    const resp = await fetch(`${BRIDGE_URL}/api/info`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, cookies_txt })
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "Info failed");
-
-    $("info-skeleton").classList.add("hidden");
-    $("info-preview").classList.remove("hidden");
-    $("info-title").textContent = data.title;
-    $("info-sub").textContent = `${data.uploader || "Creator"} • ${(data.formats || []).length} formats`;
-
-    const chips = $("info-chips");
-    chips.innerHTML = "";
-    const chipLabels = [];
-    if (data.duration_text && data.duration_text !== "Unknown") chipLabels.push(data.duration_text);
-    if (data.is_playlist) chipLabels.push(`Playlist (${data.entry_count})`);
-    (data.available_resolutions || []).slice(0, 4).forEach((r) => chipLabels.push(r));
-    chipLabels.forEach((lbl) => {
-      const chip = document.createElement("span");
-      chip.className = "res-chip";
-      chip.textContent = lbl;
-      chips.appendChild(chip);
-    });
-
-    if (data.thumbnail_data_url) {
-      $("info-thumb").src = data.thumbnail_data_url;
-      $("info-thumb").classList.remove("hidden");
+    let data;
+    if (bridgeOnline) {
+      const cookies_txt = await getCookiesFor(url);
+      const resp = await fetch(`${BRIDGE_URL}/api/info`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, cookies_txt })
+      });
+      data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "Info failed");
     } else {
-      $("info-thumb").classList.add("hidden");
+      const tabId = await getActiveTabIdSafe();
+      data = await sendBgMessage({ type: "browserInspectUrl", url, tabId });
+      if (!data || !data.ok) throw new Error((data && data.error) || "Could not inspect page");
     }
-
-    const sel = $("sel-format-id");
-    sel.innerHTML = '<option value="">Auto (Recommended)</option>';
-    (data.formats || []).forEach((f) => {
-      const opt = document.createElement("option");
-      opt.value = f.id;
-      opt.textContent = f.label;
-      sel.appendChild(opt);
-    });
-    renderPlaylistDrawer(data.is_playlist ? (data.playlist_entries || []) : []);
+    lastInspectedData = data;
+    renderInspectedInfo(data);
     setStatus(0, "Info loaded");
-    appendLog(`Inspected: ${data.title} (${(data.formats || []).length} formats)`);
+    appendLog(`Inspected: ${data.title} (${(data.formats || []).length} streams)`);
   } catch (err) {
     $("info-skeleton").classList.add("hidden");
     renderPlaylistDrawer([]);
@@ -752,11 +966,69 @@ async function reconnectActiveJob() {
 }
 
 async function openFolder(path) {
+  if (!bridgeOnline) {
+    await sendBgMessage({ type: "openDefaultDownloads" });
+    return;
+  }
   await fetch(`${BRIDGE_URL}/api/open-folder`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: path || lastOutputDir })
   }).catch(() => {});
+}
+
+async function standaloneDownloadSingle(rawUrl, mode, overrides = {}) {
+  const quality = overrides.quality || $("sel-quality").value;
+  const subfolder = $("inp-output-dir").value.trim();
+  const selectedFmtUrl = (overrides.format_id === undefined ? $("sel-format-id").value : overrides.format_id) || "";
+  let targetStreamUrl = selectedFmtUrl.startsWith("http") ? selectedFmtUrl : rawUrl;
+  let titleHint = (lastInspectedUrl === rawUrl && lastInspectedData && lastInspectedData.title) || "";
+
+  if (isDirectDownloadableUrl(targetStreamUrl)) {
+    setStatus(45, "Saving via Chrome Downloads...");
+    const resp = await sendBgMessage({
+      type: "browserDirectDownload",
+      url: targetStreamUrl,
+      options: { subfolder, title: titleHint || undefined, pageUrl: rawUrl, label: mode === "audio" ? "Chrome Audio" : "Chrome MP4" }
+    });
+    if (!resp || !resp.ok) throw new Error((resp && resp.error) || "Download blocked");
+    setStatus(100, "Saved via Chrome Downloads");
+    return resp.name;
+  }
+
+  if (isHlsUrl(targetStreamUrl)) {
+    const saved = await downloadHlsInBrowser(targetStreamUrl, quality, titleHint || "hls_video", rawUrl);
+    return saved.path;
+  }
+
+  setStatus(-1, "Finding downloadable stream...");
+  const tabId = await getActiveTabIdSafe();
+  const inspected = await sendBgMessage({ type: "browserInspectUrl", url: rawUrl, tabId });
+  if (inspected && inspected.ok) {
+    lastInspectedData = inspected;
+    titleHint = inspected.title || titleHint;
+    if (rawUrl === $("url-input").value.trim()) renderInspectedInfo(inspected);
+    const streams = inspected.streams || [];
+    const pick = mode === "audio"
+      ? (streams.find((s) => s.kind === "AUDIO") || streams.find((s) => isDirectDownloadableUrl(s.url)) || streams.find((s) => isHlsUrl(s.url)))
+      : (streams.find((s) => isDirectDownloadableUrl(s.url) && s.kind !== "AUDIO") || streams.find((s) => isDirectDownloadableUrl(s.url)) || streams.find((s) => isHlsUrl(s.url)));
+
+    if (pick && pick.url) {
+      if (isHlsUrl(pick.url)) {
+        const saved = await downloadHlsInBrowser(pick.url, quality, titleHint || "stream", rawUrl);
+        return saved.path;
+      }
+      const resp = await sendBgMessage({
+        type: "browserDirectDownload",
+        url: pick.url,
+        options: { filename: titleHint || undefined, subfolder, pageUrl: rawUrl, title: titleHint || pick.label, label: pick.kind || "Chrome DL" }
+      });
+      if (!resp || !resp.ok) throw new Error((resp && resp.error) || "Download failed");
+      setStatus(100, "Saved via Chrome Downloads");
+      return resp.name;
+    }
+  }
+  throw new Error("Play video briefly and click Sniff to grab its live stream.");
 }
 
 async function startDownload(overrideUrl, overrideMode, overrides = {}) {
@@ -765,27 +1037,18 @@ async function startDownload(overrideUrl, overrideMode, overrides = {}) {
     showToast("Please enter a URL.");
     return;
   }
+  await saveSettings();
   if (!bridgeOnline) {
-    await checkBridge(true);
-  }
-  if (!bridgeOnline) {
-    if (isDirectDownloadableUrl(url)) {
-      setStatus(50, "Downloading via Chrome...");
-      chrome.runtime.sendMessage({ type: "browserDirectDownload", url }, (resp) => {
-        if (resp && resp.ok) {
-          setStatus(100, "Saved via Chrome Downloads");
-          showToast(`Saved in Chrome: ${(resp.name || "Media").slice(0, 32)}`);
-        } else {
-          setStatus(0, "Ready");
-          showToast(`Chrome download failed: ${(resp && resp.error) || "Blocked"}`);
-        }
-      });
-      return;
+    try {
+      const savedName = await standaloneDownloadSingle(url, overrideMode || selectedMode, overrides);
+      showToast(`Saved: ${String(savedName || "Media").slice(0, 34)}`, "Open Folder", () => openFolder(""));
+    } catch (err) {
+      setStatus(0, "Ready");
+      showToast(err.message);
+      appendLog(`Download note: ${err.message}`);
     }
-    showToast("Try Sniff for direct video, or run 1-time companion/setup_auto_launch.bat");
     return;
   }
-  await saveSettings();
   setBusy(true);
   setStatus(0, "Starting download...");
   const cookies_txt = await getCookiesFor(url);
@@ -833,20 +1096,25 @@ async function startDownload(overrideUrl, overrideMode, overrides = {}) {
 }
 
 async function runSearch() {
-  if (!bridgeOnline) return showToast("Start companion bridge first.");
   const query = $("inp-search").value.trim();
   if (!query) return showToast("Type a search term first.");
   setStatus(-1, `Searching '${query}'...`);
   try {
     const limit = parseInt($("sel-search-limit").value, 10) || 10;
-    const resp = await fetch(`${BRIDGE_URL}/api/search`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, limit })
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "Search failed");
-    searchResults = data.results || [];
+    if (bridgeOnline) {
+      const resp = await fetch(`${BRIDGE_URL}/api/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, limit })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "Search failed");
+      searchResults = data.results || [];
+    } else {
+      const resp = await sendBgMessage({ type: "browserSearchYouTube", query, limit });
+      if (!resp || !resp.ok) throw new Error((resp && resp.error) || "YouTube search failed");
+      searchResults = resp.results || [];
+    }
     selectedSearchIdx = -1;
     const box = $("search-results");
     box.innerHTML = "";
@@ -924,7 +1192,6 @@ async function runSearch() {
 }
 
 async function startBatch() {
-  if (!bridgeOnline) return showToast("Start companion bridge first.");
   await saveSettings();
   await persistBatchQueue();
   const urls = $("inp-batch-urls").value
@@ -932,6 +1199,34 @@ async function startBatch() {
     .map((x) => x.trim())
     .filter((x) => x && !x.startsWith("#"));
   if (!urls.length) return showToast("Paste at least one URL.");
+
+  if (!bridgeOnline) {
+    standaloneCancelFlag = false;
+    const mode = $("sel-batch-mode").value;
+    const quality = $("sel-batch-quality").value;
+    const workers = Math.max(1, Math.min(3, parseInt($("sel-batch-workers").value, 10) || 1));
+    let done = 0;
+    let okCount = 0;
+    let cursor = 0;
+
+    setStatus(0, `Batch 0/${urls.length}...`);
+    const workerFn = async () => {
+      while (cursor < urls.length && !standaloneCancelFlag) {
+        const u = urls[cursor++];
+        try {
+          await standaloneDownloadSingle(u, mode, { quality, format_id: "" });
+          okCount++;
+        } catch (err) {
+          appendLog(`Batch skipped ${u}: ${err.message}`);
+        }
+        done++;
+        setStatus(Math.round((done / urls.length) * 100), `Batch ${done}/${urls.length} done (${okCount} saved)`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(workers, urls.length) }, workerFn));
+    showToast(`Batch finished: ${okCount}/${urls.length} saved`, "Open Folder", () => openFolder(""));
+    return;
+  }
 
   setBusy(true);
   setStatus(0, `Starting batch (${urls.length} URLs)...`);
@@ -959,12 +1254,256 @@ async function startBatch() {
   }
 }
 
+function parseTimestampSec(str) {
+  const clean = String(str || "").trim();
+  if (!clean) return 0;
+  if (/^\d+(\.\d+)?$/.test(clean)) return parseFloat(clean);
+  const parts = clean.split(":").map((x) => parseFloat(x));
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  return parts.reduce((acc, v) => acc * 60 + v, 0);
+}
+
+function encodeWavBlob(audioBuffer, startSec = 0, durSec = 0, normalize = false) {
+  const sr = audioBuffer.sampleRate;
+  const ch = audioBuffer.numberOfChannels;
+  const startSample = Math.max(0, Math.min(audioBuffer.length, Math.floor(startSec * sr)));
+  const endSample = durSec > 0
+    ? Math.min(audioBuffer.length, startSample + Math.floor(durSec * sr))
+    : audioBuffer.length;
+  const frameCount = Math.max(1, endSample - startSample);
+
+  let gain = 1;
+  if (normalize) {
+    let peak = 0;
+    for (let c = 0; c < ch; c++) {
+      const data = audioBuffer.getChannelData(c);
+      for (let i = startSample; i < endSample; i++) {
+        const a = Math.abs(data[i]);
+        if (a > peak) peak = a;
+      }
+    }
+    if (peak > 0.001) gain = Math.min(8, 0.96 / peak);
+  }
+
+  const dataSize = frameCount * ch * 2;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buf);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, ch, true);
+  view.setUint32(24, sr, true);
+  view.setUint32(28, sr * ch * 2, true);
+  view.setUint16(32, ch * 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  const channels = Array.from({ length: ch }, (_, c) => audioBuffer.getChannelData(c));
+  for (let i = startSample; i < endSample; i++) {
+    for (let c = 0; c < ch; c++) {
+      let s = channels[c][i] * gain;
+      s = Math.max(-1, Math.min(1, s));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      offset += 2;
+    }
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+async function captureVideoThumbnailBlob(file, tsSec = 1) {
+  const url = URL.createObjectURL(file);
+  const vid = document.createElement("video");
+  vid.preload = "auto";
+  vid.muted = true;
+  vid.src = url;
+  await new Promise((res, rej) => {
+    vid.onloadedmetadata = res;
+    vid.onerror = () => rej(new Error("Could not decode video file"));
+  });
+  const seekTarget = Math.min(Math.max(0, tsSec), Math.max(0, (vid.duration || 1) - 0.05));
+  vid.currentTime = seekTarget;
+  await new Promise((res) => { vid.onseeked = res; });
+  const canvas = document.createElement("canvas");
+  canvas.width = vid.videoWidth || 1280;
+  canvas.height = vid.videoHeight || 720;
+  canvas.getContext("2d").drawImage(vid, 0, 0, canvas.width, canvas.height);
+  URL.revokeObjectURL(url);
+  return new Promise((res, rej) => {
+    canvas.toBlob((b) => (b ? res(b) : rej(new Error("Thumbnail encode failed"))), "image/png");
+  });
+}
+
+async function recordMediaOffline(file, opts = {}) {
+  const url = URL.createObjectURL(file);
+  const vid = document.createElement("video");
+  vid.src = url;
+  vid.muted = true;
+  vid.playsInline = true;
+  await new Promise((res, rej) => {
+    vid.onloadedmetadata = res;
+    vid.onerror = () => rej(new Error("Unsupported local video file"));
+  });
+
+  const totalDur = vid.duration || 1;
+  const startSec = Math.min(Math.max(0, opts.startSec || 0), totalDur - 0.1);
+  const durSec = opts.durSec > 0 ? Math.min(opts.durSec, totalDur - startSec) : (totalDur - startSec);
+  const targetEnd = startSec + durSec;
+
+  const srcW = vid.videoWidth || 1280;
+  const srcH = vid.videoHeight || 720;
+  const maxH = opts.maxHeight || 0;
+  const outH = (maxH > 0 && maxH < srcH) ? maxH : srcH;
+  const outW = Math.round((srcW * outH) / srcH) & ~1;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(2, outW);
+  canvas.height = Math.max(2, outH);
+  const ctx = canvas.getContext("2d");
+
+  const videoStream = canvas.captureStream(30);
+  let audioCtx = null;
+  let audioEl = null;
+
+  if (opts.keepAudio && !opts.extraAudioFile) {
+    vid.muted = false;
+    const rawStream = vid.captureStream ? vid.captureStream() : null;
+    if (rawStream) rawStream.getAudioTracks().forEach((t) => videoStream.addTrack(t));
+  } else if (opts.extraAudioFile) {
+    const auUrl = URL.createObjectURL(opts.extraAudioFile);
+    audioEl = new Audio(auUrl);
+    audioCtx = new AudioContext();
+    const srcNode = audioCtx.createMediaElementSource(audioEl);
+    const dest = audioCtx.createMediaStreamDestination();
+    srcNode.connect(dest);
+    dest.stream.getAudioTracks().forEach((t) => videoStream.addTrack(t));
+    audioEl._blobUrl = auUrl;
+  }
+
+  const preferMp4 = opts.container === "mp4" && MediaRecorder.isTypeSupported("video/mp4");
+  const mimeType = preferMp4
+    ? "video/mp4"
+    : (MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus") ? "video/webm;codecs=vp9,opus" : "video/webm");
+  const ext = preferMp4 ? ".mp4" : ".webm";
+  const recorder = new MediaRecorder(videoStream, { mimeType, videoBitsPerSecond: 4000000 });
+  const chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+
+  const donePromise = new Promise((res) => {
+    recorder.onstop = () => res(new Blob(chunks, { type: mimeType.split(";")[0] }));
+  });
+
+  vid.currentTime = startSec;
+  await new Promise((res) => { vid.onseeked = res; });
+  recorder.start(250);
+  await vid.play();
+  if (audioEl) await audioEl.play().catch(() => {});
+
+  await new Promise((resolve) => {
+    const draw = () => {
+      ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+      const elapsed = Math.max(0, vid.currentTime - startSec);
+      const pct = Math.min(98, Math.round((elapsed / Math.max(0.1, durSec)) * 98));
+      setStatus(pct, `Processing frame ${pct}%...`);
+      if (standaloneCancelFlag || vid.ended || vid.currentTime >= targetEnd) {
+        resolve();
+        return;
+      }
+      requestAnimationFrame(draw);
+    };
+    requestAnimationFrame(draw);
+  });
+
+  vid.pause();
+  if (audioEl) {
+    audioEl.pause();
+    URL.revokeObjectURL(audioEl._blobUrl);
+  }
+  if (audioCtx) audioCtx.close().catch(() => {});
+  if (recorder.state !== "inactive") recorder.stop();
+  const blob = await donePromise;
+  URL.revokeObjectURL(url);
+  return { blob, ext };
+}
+
+async function runBrowserLocalExtract(picked) {
+  standaloneCancelFlag = false;
+  const stem = picked.name.replace(/\.[^.]+$/, "");
+  const startSec = parseTimestampSec($("inp-local-start").value);
+  const durSec = parseTimestampSec($("inp-local-duration").value);
+  const norm = $("chk-loudnorm").checked;
+  const keepAud = $("chk-keep-audio").checked;
+  const thumbTs = parseTimestampSec($("inp-thumb-ts").value || "00:00:01");
+
+  setStatus(-1, "Decoding in Chrome...");
+  if (selectedLocalAction === "thumbnail") {
+    const blob = await captureVideoThumbnailBlob(picked, thumbTs);
+    const saved = await saveBlobToChromeDownloads(blob, `${stem}_thumb.png`, { label: "Thumb PNG", title: `${stem}_thumb.png` });
+    setStatus(100, "Thumbnail saved in Chrome");
+    showToast(`Saved: ${saved.path}`, "Open Folder", () => openFolder(""));
+    return;
+  }
+
+  if (selectedLocalAction === "audio" || selectedLocalAction === "split") {
+    const arr = await picked.arrayBuffer();
+    const ac = new AudioContext();
+    const decoded = await ac.decodeAudioData(arr);
+    await ac.close().catch(() => {});
+    const wavBlob = encodeWavBlob(decoded, startSec, durSec, norm);
+    const savedAudio = await saveBlobToChromeDownloads(wavBlob, `${stem}_audio.wav`, { label: "Audio WAV", title: `${stem}_audio.wav` });
+    appendLog(`Extracted WAV audio: ${savedAudio.path}`);
+    if (selectedLocalAction === "audio") {
+      setStatus(100, "Audio extracted in Chrome");
+      showToast(`Saved: ${savedAudio.path}`, "Open Folder", () => openFolder(""));
+      return;
+    }
+  }
+
+  if (selectedLocalAction === "video" || selectedLocalAction === "split" || selectedLocalAction === "convert" || selectedLocalAction === "merge") {
+    const hVal = parseInt($("sel-convert-height").value, 10) || 0;
+    const extraAudio = selectedLocalAction === "merge" ? mergeAudioFile : null;
+    if (selectedLocalAction === "merge" && !extraAudio) {
+      throw new Error("Pick an audio file to merge first.");
+    }
+    const { blob, ext } = await recordMediaOffline(picked, {
+      startSec,
+      durSec,
+      keepAudio: selectedLocalAction === "split" ? false : (selectedLocalAction === "video" ? keepAud : true),
+      maxHeight: selectedLocalAction === "convert" ? hVal : 0,
+      container: $("sel-convert-fmt").value,
+      extraAudioFile: extraAudio
+    });
+    const tag = selectedLocalAction === "split" ? "muted" : selectedLocalAction;
+    const saved = await saveBlobToChromeDownloads(blob, `${stem}_${tag}${ext}`, { label: tag.toUpperCase(), title: `${stem}_${tag}${ext}` });
+    setStatus(100, "Processed in Chrome");
+    showToast(`Saved: ${saved.path}`, "Open Folder", () => openFolder(""));
+  }
+}
+
 async function startExtract() {
-  if (!bridgeOnline) return showToast("Start companion bridge first.");
   await saveSettings();
   const picker = $("inp-local-file");
   const pathVal = $("inp-local-path").value.trim();
   const picked = picker.files && picker.files[0];
+
+  if (!bridgeOnline) {
+    if (!picked) {
+      picker.click();
+      return showToast("Choose a video/audio file to process right inside Chrome.");
+    }
+    try {
+      await runBrowserLocalExtract(picked);
+    } catch (err) {
+      setStatus(0, "Ready");
+      showToast(`Extractor: ${err.message}`);
+    }
+    return;
+  }
 
   setBusy(true);
   setStatus(-1, "Processing with FFmpeg...");
@@ -1023,6 +1562,33 @@ async function startExtract() {
 
 async function querySitesModal(query) {
   const box = $("sites-list");
+  if (!bridgeOnline) {
+    const builtIn = [
+      "Direct Video/Audio (.mp4, .webm, .mov, .mp3, .m4a, .wav)",
+      "HLS Adaptive Playlists (.m3u8 + AES-128 Decryption)",
+      "YouTube (Search, Playlists, Info Preview & Direct Streams)",
+      "Instagram (Reels, Posts & Stories via Live Sniffer/DOM)",
+      "TikTok (Direct Video & Sniffed CDN Streams)",
+      "X / Twitter (HLS .m3u8 & video.twimg.com MP4)",
+      "Reddit (v.redd.it HLS & Direct Streams)",
+      "Facebook (fbcdn.net & Live Sniffer)",
+      "Vimeo (oEmbed Metadata & HLS/MP4 Streams)",
+      "SoundCloud (Metadata & Sniffed Audio)",
+      "Twitch / Kick / Rumble (Sniffed HLS Streams)",
+      "Offline Chrome Extractor (Audio WAV + Loudnorm, PNG Thumb, Trim/Resize/Merge)"
+    ];
+    const q = query.trim().toLowerCase();
+    const filtered = q ? builtIn.filter((s) => s.toLowerCase().includes(q)) : builtIn;
+    $("sites-title").textContent = "Chrome Direct Capabilities";
+    box.innerHTML = "";
+    filtered.forEach((s) => {
+      const div = document.createElement("div");
+      div.className = "list-item";
+      div.textContent = s;
+      box.appendChild(div);
+    });
+    return;
+  }
   try {
     const r = await fetch(`${BRIDGE_URL}/api/sites?q=${encodeURIComponent(query)}`);
     const data = await r.json();
@@ -1070,24 +1636,29 @@ function syncFromTab(tab) {
 }
 
 async function init() {
-  const isStudio = new URLSearchParams(location.search).get("studio") === "1";
+  const params = new URLSearchParams(location.search);
+  const isStudio = params.get("studio") === "1";
   if (isStudio) {
     document.body.classList.add("studio-mode");
   }
 
-  const bootData = await chrome.storage.local.get({ ms_banner_dismissed: false });
-  bannerDismissed = Boolean(bootData.ms_banner_dismissed);
-
   await loadSettingsAndHistory();
-  checkBridge(true).then((ok) => {
+  checkBridge(false).then((ok) => {
     if (ok) reconnectActiveJob();
   });
   startBridgeWatcher();
 
-  // Auto-load current Chrome tab URL & live captured stream badge count
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (tabs && tabs[0]) syncFromTab(tabs[0]);
-  });
+  const autoDlUrl = params.get("autoDl");
+  if (autoDlUrl && autoDlUrl.startsWith("http")) {
+    $("url-input").value = autoDlUrl;
+    updateBadge(autoDlUrl);
+    setTimeout(() => startDownload(autoDlUrl), 150);
+  } else {
+    // Auto-load current Chrome tab URL & live captured stream badge count
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (tabs && tabs[0]) syncFromTab(tabs[0]);
+    });
+  }
 
   // In Side Panel / Studio window, follow tab switches & URL navigations live
   if (isStudio && chrome.tabs && chrome.tabs.onActivated) {
@@ -1364,9 +1935,17 @@ async function init() {
   $("btn-fetch-info").onclick = () => fetchInfo(false);
   $("btn-start-download").onclick = () => startDownload();
 
-  // Native Folder & Local File Pickers
+  // Standalone Subfolder & Local File Pickers
   $("btn-pick-folder").onclick = async () => {
-    if (!bridgeOnline) return showToast("Start companion bridge to browse folders.");
+    if (!bridgeOnline) {
+      const cur = $("inp-output-dir").value.trim();
+      const next = cur ? "" : "MediaStudio";
+      $("inp-output-dir").value = next;
+      lastOutputDir = next;
+      await saveSettings();
+      showToast(next ? `Saving into Chrome Downloads/${next}` : "Saving to default Chrome Downloads folder");
+      return;
+    }
     const r = await fetch(`${BRIDGE_URL}/api/pick-folder`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1381,7 +1960,10 @@ async function init() {
   };
 
   $("btn-browse-local").onclick = async () => {
-    if (!bridgeOnline) return showToast("Start companion bridge for fast disk file picker.");
+    if (!bridgeOnline) {
+      $("inp-local-file").click();
+      return;
+    }
     const r = await fetch(`${BRIDGE_URL}/api/pick-file`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1427,8 +2009,19 @@ async function init() {
     showToast("Options reset to defaults");
   };
 
+  $("inp-merge-audio-file").onchange = () => {
+    const f = $("inp-merge-audio-file").files && $("inp-merge-audio-file").files[0];
+    if (f) {
+      mergeAudioFile = f;
+      $("inp-merge-audio").value = f.name;
+      showToast(`Audio selected: ${f.name}`);
+    }
+  };
   $("btn-browse-merge-audio").onclick = async () => {
-    if (!bridgeOnline) return showToast("Start companion bridge to browse audio file.");
+    if (!bridgeOnline) {
+      $("inp-merge-audio-file").click();
+      return;
+    }
     const r = await fetch(`${BRIDGE_URL}/api/pick-file`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1436,21 +2029,6 @@ async function init() {
     });
     const data = await r.json().catch(() => ({}));
     if (data.path) $("inp-merge-audio").value = data.path;
-  };
-
-  // Browser Mode / On-Demand Pro Wake Helper Actions
-  $("btn-retry-bridge").onclick = async () => {
-    const ok = await checkBridge(true);
-    showToast(ok ? "Pro Engine active (auto-exits on idle)!" : "Run companion\\setup_auto_launch.bat once for on-demand Pro Engine.");
-  };
-  $("btn-copy-bridge").onclick = () => {
-    navigator.clipboard.writeText("chrome-extension\\companion\\setup_auto_launch.bat");
-    showToast("Copied setup_auto_launch.bat path");
-  };
-  $("btn-dismiss-banner").onclick = async () => {
-    bannerDismissed = true;
-    $("bridge-banner").classList.add("hidden");
-    await chrome.storage.local.set({ ms_banner_dismissed: true });
   };
 
   // Search
@@ -1549,6 +2127,7 @@ async function init() {
 
   // Footer & Header Actions
   $("btn-cancel").onclick = () => {
+    standaloneCancelFlag = true;
     if (activeJobId) {
       fetch(`${BRIDGE_URL}/api/cancel/${activeJobId}`, { method: "POST" });
       setStatus(0, "Cancelling...");
@@ -1573,11 +2152,13 @@ async function init() {
     });
   };
 
-  $("bridge-pill").onclick = () => checkBridge(true);
+  $("bridge-pill").onclick = async () => {
+    const ok = await checkBridge(true);
+    showToast(ok ? "Connected to optional Pro Engine" : "Chrome Direct Mode active — zero PC setup required");
+  };
 
-  // Supported Sites modal (live server-side search across all 1,752+ sites)
+  // Supported Platforms & Formats modal (works 100% standalone + upgrades if Pro active)
   $("btn-sites").onclick = () => {
-    if (!bridgeOnline) return showToast("Start companion bridge to browse 1750+ sites.");
     $("sites-modal").classList.remove("hidden");
     $("inp-sites-filter").value = "";
     querySitesModal("");

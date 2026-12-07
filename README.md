@@ -32,9 +32,9 @@ pip install -r requirements.txt
 python gui.py
 ```
 
-## Chrome Extension (MV3)
+## Chrome Extension (MV3 — Zero PC Setup)
 
-A full Chrome addon version lives in `chrome-extension/` with a clean, bright light studio UI backed by a lightweight local FastAPI bridge (`chrome-extension/companion/bridge.py`) that connects Chrome directly to `gui.py` (`yt-dlp` + bundled FFmpeg).
+A full standalone Chrome addon lives in `chrome-extension/` — **install in Chrome and use immediately with nothing to run on your PC**:
 
 - **Full Install Guide & Screenshots:** [`chrome-extension/README.md`](chrome-extension/README.md)
 - **Download Extension ZIP Directly:** [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or from [Releases](https://github.com/xcaliber958/yt-downloader/releases/latest))
@@ -45,8 +45,10 @@ A full Chrome addon version lives in `chrome-extension/` with a clean, bright li
 
 1. Download & unzip [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or use `chrome-extension/` from a clone).
 2. Open `chrome://extensions` in Chrome, enable **Developer mode**, click **Load unpacked**, and select the extracted folder (`chrome-extension/`).
-   - Works out of the box in **Browser Mode** (live **Sniff** + direct `chrome.downloads` with zero background server).
-   - For YouTube 4K, Playlists & FFmpeg without leaving a server running 24/7, run **`companion\setup_auto_launch.bat`** **once** so Chrome wakes the bridge automatically only on demand and exits when idle (`--idle-exit 300`).
+3. **Done — use directly inside Chrome (`Chrome Direct` mode):**
+   - **URL Inspector, Live Sniffer & Built-In HLS `.m3u8` Downloader** (parallel chunk fetcher + AES-128 decryptor) saves `.mp4`, `.ts`, `.webm`, `.mp3`, `.m4a`, and CDN videos straight to Chrome Downloads.
+   - **Native YouTube Search & Batch Queue** search YouTube directly from Chrome and download queued URLs sequentially or in parallel.
+   - **100% Offline In-Browser Local Extractor** extracts lossless `.wav` audio (with Trim & Normalize), PNG thumbnails, muted/trimmed video clips, resolution resizes, and video+audio merges without any PC executable.
 3. Extra browser powers included in the extension:
    - **Live Chrome Cookie Sync**: Streams decrypted cookies for the active site via `chrome.cookies` so login-protected or age-gated media downloads work without touching Chrome's locked SQLite DB.
    - **Live Network & DOM Stream Sniffer**: Captures `.m3u8` (HLS), `.mpd` (DASH), `.mp4`, `.webm`, and audio streams via `webRequest` plus all iframe `<video>` / `<audio>` / `og:video` elements.
