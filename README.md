@@ -43,12 +43,10 @@ A full Chrome addon version lives in `chrome-extension/` with a clean, bright li
 | :---: | :---: |
 | ![Extension Download Studio](screenshots/ext_download.png) | ![Extension Exports Preview](screenshots/ext_exports.png) |
 
-1. Download & unzip [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or use the `chrome-extension/` folder from a clone) and start the local bridge (`127.0.0.1:17420`):
-   ```powershell
-   companion\start_bridge.bat          # terminal window
-   # or companion\start_bridge_hidden.vbs (silent background on Windows)
-   ```
-2. Open `chrome://extensions` in Chrome, enable **Developer mode**, click **Load unpacked**, and select the extracted extension folder (`chrome-extension/`).
+1. Download & unzip [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip) (or use `chrome-extension/` from a clone).
+2. Open `chrome://extensions` in Chrome, enable **Developer mode**, click **Load unpacked**, and select the extracted folder (`chrome-extension/`).
+   - Works out of the box in **Browser Mode** (live **Sniff** + direct `chrome.downloads` with zero background server).
+   - For YouTube 4K, Playlists & FFmpeg without leaving a server running 24/7, run **`companion\setup_auto_launch.bat`** **once** so Chrome wakes the bridge automatically only on demand and exits when idle (`--idle-exit 300`).
 3. Extra browser powers included in the extension:
    - **Live Chrome Cookie Sync**: Streams decrypted cookies for the active site via `chrome.cookies` so login-protected or age-gated media downloads work without touching Chrome's locked SQLite DB.
    - **Live Network & DOM Stream Sniffer**: Captures `.m3u8` (HLS), `.mpd` (DASH), `.mp4`, `.webm`, and audio streams via `webRequest` plus all iframe `<video>` / `<audio>` / `og:video` elements.

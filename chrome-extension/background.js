@@ -279,6 +279,84 @@ function pollJobInBackground(jobId, notifyOnFinish = true) {
   }, 850);
 }
 
+const NATIVE_HOST = "com.mediastudiopro.bridge";
+
+function isDirectDownloadableUrl(rawUrl) {
+  if (!rawUrl || !rawUrl.startsWith("http")) return false;
+  const lower = rawUrl.toLowerCase().split("#")[0];
+  const pathOnly = lower.split("?")[0];
+  if (lower.includes(".m3u8") || lower.includes(".mpd")) return false;
+  if (/\.(mp4|webm|mov|m4v|mp3|m4a|aac|flac|opus|ogg|wav)$/.test(pathOnly)) return true;
+  if (lower.includes("cdninstagram.com/") || lower.includes("fbcdn.net/") || lower.includes("video.twimg.com/")) {
+    return true;
+  }
+  return false;
+}
+
+async function fetchBridgeStatus(timeoutMs = 450) {
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(`${BRIDGE_URL}/api/status`, { signal: ctrl.signal });
+    if (!r.ok) return { ok: false, data: null };
+    const data = await r.json().catch(() => null);
+    return { ok: true, data };
+  } catch {
+    return { ok: false, data: null };
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+async function pingBridge(timeoutMs = 450) {
+  const res = await fetchBridgeStatus(timeoutMs);
+  return res.ok;
+}
+
+async function wakeViaNativeHost(idleSeconds = 300) {
+  if (!chrome.runtime.sendNativeMessage) return false;
+  try {
+    const resp = await new Promise((resolve) => {
+      chrome.runtime.sendNativeMessage(NATIVE_HOST, { action: "wake", idle_seconds: idleSeconds }, (res) => {
+        if (chrome.runtime.lastError || !res) resolve({ ok: false });
+        else resolve(res);
+      });
+    });
+    return Boolean(resp && resp.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function ensureBridgeOnline(idleSeconds = 300) {
+  if (await pingBridge()) return true;
+  if (await wakeViaNativeHost(idleSeconds)) {
+    return await pingBridge(2500);
+  }
+  return false;
+}
+
+async function getBridgeStatusWithWake(allowWake = false, idleSeconds = 300) {
+  const initial = await fetchBridgeStatus(450);
+  if (initial.ok) return initial;
+  if (!allowWake) return { ok: false, data: null };
+  const woke = await wakeViaNativeHost(idleSeconds);
+  if (!woke) return { ok: false, data: null };
+  return fetchBridgeStatus(2000);
+}
+
+async function directChromeDownload(url) {
+  const downloadId = await chrome.downloads.download({ url, saveAs: false });
+  const now = new Date().toISOString().slice(0, 16).replace("T", " ");
+  let name = "Direct Stream";
+  try {
+    const u = new URL(url);
+    name = u.pathname.split("/").filter(Boolean).pop() || u.hostname;
+  } catch {}
+  await appendLocalHistory([{ label: "Chrome DL", path: name, url, title: name, created_at: now }], `dl-${downloadId}`);
+  return { downloadId, name };
+}
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "ms_open_sidepanel") {
     if (chrome.sidePanel && tab && tab.windowId) {
@@ -308,6 +386,21 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       : "video";
 
   try {
+    const bridgeUp = await ensureBridgeOnline();
+    if (!bridgeUp) {
+      const candidate = isDirectDownloadableUrl(targetUrl)
+        ? targetUrl
+        : ((tab && (TAB_STREAMS.get(tab.id) || []).find((s) => isDirectDownloadableUrl(s.url))) || {}).url;
+      if (candidate) {
+        const { name } = await directChromeDownload(candidate);
+        setBadge("OK", "#10b981");
+        setTimeout(() => setBadge("", "#3b6ef6"), 3500);
+        notify("Media Studio — Saved in Chrome", name.slice(0, 70));
+        return;
+      }
+      throw new Error("NO_BRIDGE");
+    }
+
     const saved = await chrome.storage.local.get({ ms_settings: {} });
     const s = saved.ms_settings || {};
     const sendCookies = s.use_chrome_cookies !== false;
@@ -348,16 +441,30 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await chrome.storage.local.set({ ms_active_job_id: job_id });
     pollJobInBackground(job_id, true);
   } catch {
-    setBadge("OFF", "#ef4444");
-    setTimeout(() => setBadge("", "#3b6ef6"), 4000);
+    setBadge("INFO", "#3b82f6");
+    setTimeout(() => setBadge("", "#3b6ef6"), 3500);
     notify(
-      "Media Studio Bridge Offline",
-      "Start chrome-extension/companion/start_bridge.bat to enable background downloads."
+      "Pro Engine Needed for This Site",
+      "Run companion\\setup_auto_launch.bat once so Chrome wakes the Pro Engine automatically on demand."
     );
   }
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.type === "getBridgeStatus") {
+    getBridgeStatusWithWake(Boolean(msg.allowWake)).then((res) => sendResponse(res));
+    return true;
+  }
+  if (msg.type === "wakeBridge") {
+    ensureBridgeOnline().then((ok) => sendResponse({ ok }));
+    return true;
+  }
+  if (msg.type === "browserDirectDownload") {
+    directChromeDownload(msg.url)
+      .then((res) => sendResponse({ ok: true, ...res }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
   if (msg.type === "getCookiesForUrl") {
     exportNetscapeCookies(msg.url).then((cookiesTxt) => sendResponse({ cookiesTxt }));
     return true;

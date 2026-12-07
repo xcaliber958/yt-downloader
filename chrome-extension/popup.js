@@ -188,16 +188,35 @@ async function persistBatchQueue() {
   await chrome.storage.local.set({ ms_batch_urls: $("inp-batch-urls").value });
 }
 
-async function checkBridge() {
+let bannerDismissed = false;
+
+function isDirectDownloadableUrl(rawUrl) {
+  if (!rawUrl || !rawUrl.startsWith("http")) return false;
+  const lower = rawUrl.toLowerCase().split("#")[0];
+  const pathOnly = lower.split("?")[0];
+  if (lower.includes(".m3u8") || lower.includes(".mpd")) return false;
+  if (/\.(mp4|webm|mov|m4v|mp3|m4a|aac|flac|opus|ogg|wav)$/.test(pathOnly)) return true;
+  return lower.includes("cdninstagram.com/") || lower.includes("fbcdn.net/") || lower.includes("video.twimg.com/");
+}
+
+async function checkBridge(allowWake = false) {
   const pill = $("bridge-pill");
   const banner = $("bridge-banner");
   try {
-    const r = await fetch(`${BRIDGE_URL}/api/status`);
-    if (!r.ok) throw new Error();
-    const data = await r.json();
+    const res = await new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        { type: "getBridgeStatus", allowWake: Boolean(allowWake) },
+        (resp) => resolve(chrome.runtime.lastError ? { ok: false } : (resp || { ok: false }))
+      );
+    });
+    if (!res || !res.ok || !res.data) throw new Error();
+    const data = res.data;
+
     const wasOffline = !bridgeOnline;
     bridgeOnline = true;
-    pill.textContent = `Bridge Ready (${data.site_count})`;
+    pill.textContent = data.auto_exit_seconds > 0
+      ? `Pro Auto (${data.site_count})`
+      : `Pro Engine (${data.site_count})`;
     pill.className = "bridge-pill online";
     banner.classList.add("hidden");
     if (!$("inp-output-dir").value.trim()) {
@@ -210,18 +229,19 @@ async function checkBridge() {
     return true;
   } catch {
     bridgeOnline = false;
-    pill.textContent = "Bridge Offline";
+    pill.textContent = "Browser Mode";
     pill.className = "bridge-pill offline";
-    banner.classList.remove("hidden");
+    if (!bannerDismissed) banner.classList.remove("hidden");
     return false;
   }
 }
 
 function startBridgeWatcher() {
-  if (bridgeWatchTimer) clearInterval(bridgeWatchTimer);
-  bridgeWatchTimer = setInterval(() => {
-    if (!bridgeOnline) checkBridge();
-  }, 3500);
+  if (bridgeWatchTimer) {
+    clearInterval(bridgeWatchTimer);
+    bridgeWatchTimer = null;
+  }
+  // Keep Browser Mode zero-server and silent; user can wake on-demand via Wake Pro, pill click, or action button.
 }
 
 async function refreshSniffCount(tabId) {
@@ -740,13 +760,29 @@ async function openFolder(path) {
 }
 
 async function startDownload(overrideUrl, overrideMode, overrides = {}) {
-  if (!bridgeOnline) {
-    showToast("Bridge offline — run companion/start_bridge.bat");
-    return;
-  }
   const url = (overrideUrl || $("url-input").value).trim();
   if (!url) {
     showToast("Please enter a URL.");
+    return;
+  }
+  if (!bridgeOnline) {
+    await checkBridge(true);
+  }
+  if (!bridgeOnline) {
+    if (isDirectDownloadableUrl(url)) {
+      setStatus(50, "Downloading via Chrome...");
+      chrome.runtime.sendMessage({ type: "browserDirectDownload", url }, (resp) => {
+        if (resp && resp.ok) {
+          setStatus(100, "Saved via Chrome Downloads");
+          showToast(`Saved in Chrome: ${(resp.name || "Media").slice(0, 32)}`);
+        } else {
+          setStatus(0, "Ready");
+          showToast(`Chrome download failed: ${(resp && resp.error) || "Blocked"}`);
+        }
+      });
+      return;
+    }
+    showToast("Try Sniff for direct video, or run 1-time companion/setup_auto_launch.bat");
     return;
   }
   await saveSettings();
@@ -1039,10 +1075,14 @@ async function init() {
     document.body.classList.add("studio-mode");
   }
 
+  const bootData = await chrome.storage.local.get({ ms_banner_dismissed: false });
+  bannerDismissed = Boolean(bootData.ms_banner_dismissed);
+
   await loadSettingsAndHistory();
-  await checkBridge();
+  checkBridge(true).then((ok) => {
+    if (ok) reconnectActiveJob();
+  });
   startBridgeWatcher();
-  await reconnectActiveJob();
 
   // Auto-load current Chrome tab URL & live captured stream badge count
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -1398,14 +1438,19 @@ async function init() {
     if (data.path) $("inp-merge-audio").value = data.path;
   };
 
-  // Offline Bridge Helper Actions
+  // Browser Mode / On-Demand Pro Wake Helper Actions
   $("btn-retry-bridge").onclick = async () => {
-    const ok = await checkBridge();
-    showToast(ok ? "Bridge connected!" : "Still offline — run start_bridge.bat");
+    const ok = await checkBridge(true);
+    showToast(ok ? "Pro Engine active (auto-exits on idle)!" : "Run companion\\setup_auto_launch.bat once for on-demand Pro Engine.");
   };
   $("btn-copy-bridge").onclick = () => {
-    navigator.clipboard.writeText("chrome-extension\\companion\\start_bridge.bat");
-    showToast("Copied start_bridge.bat path");
+    navigator.clipboard.writeText("chrome-extension\\companion\\setup_auto_launch.bat");
+    showToast("Copied setup_auto_launch.bat path");
+  };
+  $("btn-dismiss-banner").onclick = async () => {
+    bannerDismissed = true;
+    $("bridge-banner").classList.add("hidden");
+    await chrome.storage.local.set({ ms_banner_dismissed: true });
   };
 
   // Search
@@ -1528,7 +1573,7 @@ async function init() {
     });
   };
 
-  $("bridge-pill").onclick = () => checkBridge();
+  $("bridge-pill").onclick = () => checkBridge(true);
 
   // Supported Sites modal (live server-side search across all 1,752+ sites)
   $("btn-sites").onclick = () => {

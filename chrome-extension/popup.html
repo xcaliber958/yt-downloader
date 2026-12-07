@@ -16,7 +16,7 @@
         <span class="pro-pill">PRO</span>
       </div>
       <div class="header-right">
-        <span id="bridge-pill" class="bridge-pill offline" title="Companion bridge status (click to retry)">Bridge Offline</span>
+        <span id="bridge-pill" class="bridge-pill offline" title="Browser Mode works standalone; click to auto-wake Pro Engine">Browser Mode</span>
         <button id="btn-sites" class="icon-btn" title="Browse Supported Sites (1750+)">Sites</button>
         <button id="btn-sidepanel" class="icon-btn" title="Dock in Chrome Side Panel">Side</button>
         <button id="btn-popout" class="icon-btn" title="Open in Pop-out Studio Window">↗</button>
@@ -35,15 +35,16 @@
 
     <!-- Main Scrollable Content -->
     <main class="content">
-      <!-- Offline Bridge Helper Banner -->
+      <!-- Browser Mode Info Banner (dismissible) -->
       <div id="bridge-banner" class="bridge-banner hidden">
         <div class="banner-text">
-          <strong>Local Companion Bridge Offline</strong>
-          <span>Start <code>chrome-extension\companion\start_bridge.bat</code> to enable yt-dlp + FFmpeg.</span>
+          <strong>Browser Mode Ready (No Server Running)</strong>
+          <span>Direct <code>.mp4</code>/<code>.mp3</code> &amp; <b>Sniff</b> streams download right in Chrome. Run <code>companion\setup_auto_launch.bat</code> once for on-demand YouTube 4K &amp; FFmpeg.</span>
         </div>
         <div class="row-compact">
-          <button id="btn-copy-bridge" class="btn">Copy Cmd</button>
-          <button id="btn-retry-bridge" class="btn accent">Retry</button>
+          <button id="btn-copy-bridge" class="btn">Copy Setup</button>
+          <button id="btn-retry-bridge" class="btn accent">Wake Pro</button>
+          <button id="btn-dismiss-banner" class="btn" title="Dismiss banner">✕</button>
         </div>
       </div>
 

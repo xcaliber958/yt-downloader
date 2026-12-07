@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 from dataclasses import asdict, dataclass, field
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -39,6 +41,8 @@ if str(ROOT_DIR) not in sys.path:
 import gui as core  # noqa: E402
 
 BRIDGE_PORT = 17420
+_LAST_ACTIVITY = time.monotonic()
+_IDLE_EXIT_SECONDS = 0
 
 app = FastAPI(title="Media Studio PRO — Chrome Bridge")
 app.add_middleware(
@@ -47,6 +51,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _touch_activity() -> None:
+    global _LAST_ACTIVITY
+    _LAST_ACTIVITY = time.monotonic()
+
+
+@app.middleware("http")
+async def _track_activity(request, call_next):
+    _touch_activity()
+    resp = await call_next(request)
+    _touch_activity()
+    return resp
 
 
 @dataclass
@@ -448,6 +465,7 @@ def api_status() -> dict[str, Any]:
         "ytdlp_version": yt_dlp.version.__version__,
         "site_count": core.get_supported_platform_count(),
         "default_output_dir": str(DEFAULT_DOWNLOADS),
+        "auto_exit_seconds": _IDLE_EXIT_SECONDS,
     }
 
 
@@ -695,9 +713,28 @@ def _is_port_in_use(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def _idle_watchdog(timeout_sec: int) -> None:
+    while True:
+        time.sleep(5)
+        with _JOBS_LOCK:
+            busy = any(j.status in ("queued", "running") for j in _JOBS.values())
+        if busy:
+            _touch_activity()
+            continue
+        if (time.monotonic() - _LAST_ACTIVITY) >= timeout_sec:
+            os._exit(0)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Media Studio PRO Chrome Bridge")
+    parser.add_argument("--idle-exit", type=int, default=0, help="Auto-exit after N idle seconds (0=never)")
+    args, _unknown = parser.parse_known_args()
+    _IDLE_EXIT_SECONDS = max(0, args.idle_exit)
+
     if _is_port_in_use("127.0.0.1", BRIDGE_PORT):
         print(f"Media Studio PRO Bridge is already running on http://127.0.0.1:{BRIDGE_PORT}")
     else:
+        if _IDLE_EXIT_SECONDS > 0:
+            threading.Thread(target=_idle_watchdog, args=(_IDLE_EXIT_SECONDS,), daemon=True).start()
         print(f"Media Studio PRO Bridge listening on http://127.0.0.1:{BRIDGE_PORT}")
         uvicorn.run(app, host="127.0.0.1", port=BRIDGE_PORT, log_level="warning")

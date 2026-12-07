@@ -1,9 +1,11 @@
-# Media Studio PRO — Chrome Extension (`v2.3.0`)
+# Media Studio PRO — Chrome Extension (`v2.4.0`)
 
-A bright, light-glassmorphism Chrome MV3 extension powered locally by `yt-dlp` (`1750+` sites) and bundled FFmpeg through the lightweight companion bridge (`http://127.0.0.1:17420`).
+A bright, light-glassmorphism Chrome MV3 extension with **two seamless modes** so **nothing ever has to run in the background 24/7**:
+- **Browser Mode (Zero-Setup Default):** Works immediately after clicking **Load unpacked** — capture live video/audio streams with **Sniff** and download direct `.mp4` / `.mp3` / `.webm` / CDN links via `chrome.downloads` with zero Python process running.
+- **On-Demand Pro Engine (1-Time Auto-Launch Setup):** Run `companion\setup_auto_launch.bat` **once** so Chrome wakes the local `yt-dlp` + FFmpeg bridge automatically *only when you open the extension*, and the bridge exits itself automatically after 5 minutes when idle.
 
 - **Direct ZIP Download:** [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip)
-- **GitHub Releases:** [Latest Release (`v2.3.0`)](https://github.com/xcaliber958/yt-downloader/releases/latest)
+- **GitHub Releases:** [Latest Release (`v2.4.0`)](https://github.com/xcaliber958/yt-downloader/releases/latest)
 
 ---
 
@@ -26,9 +28,9 @@ A bright, light-glassmorphism Chrome MV3 extension powered locally by `yt-dlp` (
 2. **Extract the ZIP**
    - Right-click `media-studio-pro-chrome-extension.zip` → **Extract All...** into a permanent folder (for example `C:\Tools\media-studio-pro-chrome-extension\`).
    - Confirm that `manifest.json` and the `companion\` folder sit inside that folder.
-3. **Start the Local Companion Bridge**
-   - Open the `companion\` subfolder and double-click **`start_bridge.bat`** (auto-installs missing Python dependencies the first time and starts `http://127.0.0.1:17420`).
-   - *(Optional Silent Mode)* Double-click **`start_bridge_hidden.vbs`** to run the bridge invisibly in the background with no console window.
+3. **Enable On-Demand Auto-Launch (1-Time Setup — Optional for YouTube 4K & FFmpeg)**
+   - Open the `companion\` subfolder and double-click **`setup_auto_launch.bat`** **once**.
+   - Chrome/Edge/Brave will now start `bridge.py` **silently and automatically only when you click Media Studio PRO**, and stop it cleanly after 5 minutes of inactivity. *(You never need to leave a terminal running.)*
 4. **Load Unpacked in Chrome**
    - Open Chrome and go to `chrome://extensions` in the address bar.
    - Toggle **Developer mode** **ON** (top-right corner).
@@ -52,7 +54,7 @@ A bright, light-glassmorphism Chrome MV3 extension powered locally by `yt-dlp` (
 ## Quick Verification Checklist
 
 1. Click the **Media Studio PRO** icon in Chrome (or press **`Alt+Shift+Y`**).
-2. Confirm the green status pill in the top bar shows **`Bridge Ready (1752)`**.
+2. Confirm the top-right pill shows **`Pro Auto (1752)`** (if `setup_auto_launch.bat` was run) or **`Browser Mode`** (standalone `chrome.downloads` + live Sniff).
 3. Open any YouTube, Instagram, Facebook (`fb.watch`), TikTok, X/Twitter, Reddit, or Bluesky tab:
    - Click **Tab** (or open Side Panel with **Side**) → the platform badge and video thumbnail load automatically.
    - Click **1080p MP4**, **MP3 320k**, or **Split Both** to download immediately.
