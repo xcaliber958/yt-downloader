@@ -59,6 +59,8 @@ function recordStreamForTab(tabId, rawUrl, kind) {
   list.unshift({ url: rawUrl, cleanKey, kind, seenAt: Date.now() });
   if (list.length > 30) list.length = 30;
   TAB_STREAMS.set(tabId, list);
+  chrome.action.setBadgeText({ tabId, text: String(list.length) }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ tabId, color: "#2563eb" }).catch(() => {});
 }
 
 function classifyMimeType(contentType, rawUrl) {
@@ -99,6 +101,7 @@ chrome.webRequest.onHeadersReceived.addListener(
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === "loading" && changeInfo.url) {
     TAB_STREAMS.delete(tabId);
+    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
   }
 });
 
@@ -370,7 +373,8 @@ function decodeHtmlEntities(str) {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
-    .replace(/\\u0026/g, "&")
+    .replace(/\\u0026/gi, "&")
+    .replace(/\\u003d/gi, "=")
     .replace(/\\\//g, "/");
 }
 
@@ -519,6 +523,70 @@ function collectPlaylistFromYtData(ytData) {
   return entries;
 }
 
+function scanHtmlMediaBlobs(html, streams) {
+  const jsonFieldPatterns = [
+    /"(?:video_url|playbackUrl|browser_native_hd_url|browser_native_sd_url|playAddr|downloadAddr|hd_src|sd_src|fallback_url|hls_url|baseUrl)"\s*:\s*"(https?:[^"]+)"/gi
+  ];
+  for (const re of jsonFieldPatterns) {
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      addUniqueStream(streams, m[1], null, "Player Stream");
+    }
+  }
+}
+
+async function fetchRedditMedia(url, streams) {
+  const plat = detectPlatformSimple(url);
+  if (plat !== "reddit") return null;
+  try {
+    const clean = url.split("?")[0].replace(/\/+$/, "") + "/.json";
+    const r = await fetch(clean, { headers: { Accept: "application/json" } });
+    if (!r.ok) return null;
+    const payload = await r.json();
+    const post = payload && payload[0] && payload[0].data && payload[0].data.children && payload[0].data.children[0] && payload[0].data.children[0].data;
+    if (!post) return null;
+    const rv = (post.secure_media && post.secure_media.reddit_video) || (post.media && post.media.reddit_video);
+    if (rv) {
+      if (rv.hls_url) addUniqueStream(streams, rv.hls_url, "HLS", "Reddit HLS (Video + Audio)");
+      if (rv.fallback_url) addUniqueStream(streams, rv.fallback_url, "MP4", `Reddit ${rv.height || "HD"} MP4`);
+    }
+    return {
+      title: post.title || "",
+      uploader: post.author ? `u/${post.author}` : "Reddit",
+      thumbnail: post.thumbnail && post.thumbnail.startsWith("http") ? post.thumbnail : "",
+      durationSec: rv ? Number(rv.duration || 0) : 0
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchTwitterMedia(url, streams) {
+  const plat = detectPlatformSimple(url);
+  if (plat !== "twitter") return null;
+  const m = url.match(/(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/([^/]+)\/status\/(\d+)/i);
+  if (!m) return null;
+  try {
+    const apiUrl = `https://api.vxtwitter.com/${m[1]}/status/${m[2]}`;
+    const r = await fetch(apiUrl, { headers: { Accept: "application/json" } });
+    if (!r.ok) return null;
+    const data = await r.json();
+    (data.media_extended || []).forEach((item, idx) => {
+      if (item && item.url && (item.type === "video" || item.type === "gif")) {
+        addUniqueStream(streams, item.url, "MP4", `X HD Video ${idx + 1}`);
+      }
+    });
+    return {
+      title: data.text ? data.text.slice(0, 90) : "",
+      uploader: data.user_screen_name ? `@${data.user_screen_name}` : "X / Twitter",
+      thumbnail: data.media_extended && data.media_extended[0] && data.media_extended[0].thumbnail_url ? data.media_extended[0].thumbnail_url : "",
+      durationSec: data.media_extended && data.media_extended[0] ? Math.round((data.media_extended[0].duration_millis || 0) / 1000) : 0
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function browserInspectUrl(url, preferredTabId = null) {
   const streams = [];
   let title = "";
@@ -559,8 +627,15 @@ async function browserInspectUrl(url, preferredTabId = null) {
     }
   }
 
-  // 3. Fallback / enrich via background fetch (oEmbed + HTML scan) for pasted URLs
+  // 3. Platform-specific extractors (Reddit JSON, X/Twitter API) & oEmbed + HTML scan
   if (!isDirectDownloadableUrl(url) && !isHlsUrl(url)) {
+    const platMeta = (await fetchRedditMedia(url, streams)) || (await fetchTwitterMedia(url, streams));
+    if (platMeta) {
+      title = title || platMeta.title || "";
+      uploader = uploader || platMeta.uploader || "";
+      thumbnail = thumbnail || platMeta.thumbnail || "";
+      durationSec = platMeta.durationSec || durationSec;
+    }
     const oembed = await fetchOembedMeta(url);
     if (oembed) {
       title = title || oembed.title || "";
@@ -575,6 +650,7 @@ async function browserInspectUrl(url, preferredTabId = null) {
       const ct = (r.headers.get("content-type") || "").toLowerCase();
       if (ct.includes("text/html") && r.ok) {
         const html = (await r.text()).slice(0, 650000);
+        scanHtmlMediaBlobs(html, streams);
         const pickMeta = (prop) => {
           const m = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, "i"))
             || html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, "i"));

@@ -263,7 +263,7 @@ async function saveBlobToChromeDownloads(blob, fileName, meta = {}) {
   return { downloadId, path: subpath, blobUrl };
 }
 
-async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "", pageUrl = "") {
+async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "", pageUrl = "", mode = "video") {
   standaloneCancelFlag = false;
   setStatus(-1, "Parsing HLS playlist...");
   appendLog(`HLS fetch: ${m3u8Url}`);
@@ -275,13 +275,20 @@ async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "
   let mediaUrl = m3u8Url;
   let playlistText = await (await fetch(mediaUrl)).text();
 
-  // Handle Master Playlist -> pick variant matching quality preference
+  // Handle Master Playlist -> pick separate audio track when audio-only requested, else best matching video variant
   if (playlistText.includes("#EXT-X-STREAM-INF")) {
     const lines = playlistText.split(/\r?\n/);
+    const audioTracks = [];
     const variants = [];
     for (let i = 0; i < lines.length; i++) {
       const ln = lines[i].trim();
-      if (ln.startsWith("#EXT-X-STREAM-INF:")) {
+      if (ln.startsWith("#EXT-X-MEDIA:") && /TYPE=AUDIO/i.test(ln)) {
+        const uriM = ln.match(/URI="([^"]+)"/i);
+        const langM = ln.match(/LANGUAGE="([^"]+)"/i);
+        if (uriM) {
+          audioTracks.push({ uri: resolveUrl(mediaUrl, uriM[1]), lang: langM ? langM[1] : "" });
+        }
+      } else if (ln.startsWith("#EXT-X-STREAM-INF:")) {
         const bwMatch = ln.match(/BANDWIDTH=(\d+)/i);
         const resMatch = ln.match(/RESOLUTION=\d+x(\d+)/i);
         let nextUri = "";
@@ -298,7 +305,11 @@ async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "
         }
       }
     }
-    if (variants.length) {
+    if (mode === "audio" && audioTracks.length) {
+      mediaUrl = audioTracks[0].uri;
+      appendLog(`Selected HLS separate audio track${audioTracks[0].lang ? ` (${audioTracks[0].lang})` : ""}`);
+      playlistText = await (await fetch(mediaUrl)).text();
+    } else if (variants.length) {
       variants.sort((a, b) => (b.height - a.height) || (b.bandwidth - a.bandwidth));
       const targetH = parseInt(qualityPref, 10);
       const picked = (!Number.isNaN(targetH) && variants.find((v) => v.height > 0 && v.height <= targetH)) || variants[0];
@@ -424,10 +435,37 @@ function startBridgeWatcher() {
 async function refreshSniffCount(tabId) {
   if (!tabId) return;
   chrome.runtime.sendMessage({ type: "getNetworkStreams", tabId }, (resp) => {
-    const count = (resp && resp.streams && resp.streams.length) || 0;
+    const streams = (resp && resp.streams) || [];
+    const count = streams.length;
     const btn = $("btn-sniff");
     btn.textContent = count > 0 ? `Sniff (${count})` : "Sniff";
     btn.classList.toggle("has-streams", count > 0);
+
+    const bar = $("auto-streams-bar");
+    if (!bar) return;
+    if (!count) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    bar.innerHTML = "";
+    const lbl = document.createElement("span");
+    lbl.className = "auto-stream-lbl";
+    lbl.textContent = "Live on Tab:";
+    bar.appendChild(lbl);
+    streams.slice(0, 3).forEach((s) => {
+      const chip = document.createElement("button");
+      chip.className = "auto-stream-chip";
+      chip.textContent = `Save ${String(s.kind || "MEDIA").toUpperCase()}`;
+      chip.title = s.url;
+      chip.onclick = () => {
+        $("url-input").value = s.url;
+        updateBadge(s.url);
+        startDownload(s.url);
+      };
+      bar.appendChild(chip);
+    });
+    bar.classList.remove("hidden");
   });
 }
 
@@ -997,7 +1035,7 @@ async function standaloneDownloadSingle(rawUrl, mode, overrides = {}) {
   }
 
   if (isHlsUrl(targetStreamUrl)) {
-    const saved = await downloadHlsInBrowser(targetStreamUrl, quality, titleHint || "hls_video", rawUrl);
+    const saved = await downloadHlsInBrowser(targetStreamUrl, quality, titleHint || "hls_video", rawUrl, mode);
     return saved.path;
   }
 
@@ -1015,7 +1053,7 @@ async function standaloneDownloadSingle(rawUrl, mode, overrides = {}) {
 
     if (pick && pick.url) {
       if (isHlsUrl(pick.url)) {
-        const saved = await downloadHlsInBrowser(pick.url, quality, titleHint || "stream", rawUrl);
+        const saved = await downloadHlsInBrowser(pick.url, quality, titleHint || "stream", rawUrl, mode);
         return saved.path;
       }
       const resp = await sendBgMessage({
@@ -1619,7 +1657,38 @@ function handlePickedLocalFile(file) {
   dt.items.add(file);
   $("inp-local-file").files = dt.files;
   $("inp-local-path").value = file.name;
-  $("local-file-label").textContent = `Selected for Upload: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
+  const mb = (file.size / (1024 * 1024)).toFixed(2);
+  $("local-file-label").textContent = `Ready in Chrome: ${file.name} (${mb} MB)`;
+
+  const metaBar = $("local-meta-bar");
+  if (!metaBar) return;
+  metaBar.innerHTML = "";
+  const addChip = (txt) => {
+    const c = document.createElement("span");
+    c.className = "res-chip";
+    c.textContent = txt;
+    metaBar.appendChild(c);
+  };
+  addChip(`${mb} MB`);
+  metaBar.classList.remove("hidden");
+
+  const objUrl = URL.createObjectURL(file);
+  const isAud = (file.type || "").startsWith("audio/");
+  const probe = document.createElement(isAud ? "audio" : "video");
+  probe.preload = "metadata";
+  probe.onloadedmetadata = () => {
+    if (!isAud && probe.videoWidth && probe.videoHeight) {
+      addChip(`${probe.videoWidth}x${probe.videoHeight}`);
+    }
+    if (probe.duration && Number.isFinite(probe.duration)) {
+      const m = Math.floor(probe.duration / 60);
+      const s = Math.floor(probe.duration % 60);
+      addChip(`${m}:${String(s).padStart(2, "0")}`);
+    }
+    URL.revokeObjectURL(objUrl);
+  };
+  probe.onerror = () => URL.revokeObjectURL(objUrl);
+  probe.src = objUrl;
 }
 
 function syncFromTab(tab) {
@@ -1630,7 +1699,7 @@ function syncFromTab(tab) {
   if ($("url-input").value.trim() === url) return;
   $("url-input").value = url;
   updateBadge(url);
-  if (bridgeOnline && detectPlatform(url) !== "other") {
+  if (detectPlatform(url) !== "other") {
     fetchInfo(true);
   }
 }
