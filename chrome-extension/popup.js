@@ -65,9 +65,24 @@ let currentPageIdx = 0;
 
 const $ = (id) => document.getElementById(id);
 
+function unwrapRedirectUrl(rawUrl) {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "l.facebook.com" || host === "lm.facebook.com" || host === "l.instagram.com") {
+      const target = parsed.searchParams.get("u");
+      if (target) return unwrapRedirectUrl(decodeURIComponent(target));
+    }
+  } catch {}
+  return trimmed;
+}
+
 function detectPlatform(rawUrl) {
   try {
-    const u = rawUrl.includes("://") ? rawUrl : `https://${rawUrl}`;
+    const clean = unwrapRedirectUrl(rawUrl);
+    const u = clean.includes("://") ? clean : `https://${clean}`;
     const host = new URL(u).hostname.toLowerCase();
     for (const [platform, domains] of PLATFORM_HOSTS) {
       if (domains.some((d) => host === d || host.endsWith(`.${d}`))) return platform;
@@ -1046,8 +1061,18 @@ async function init() {
     });
   }
 
-  // Desktop-parity shortcuts: Ctrl+1..5 pages, Ctrl+Enter execute active tab
+  // Desktop-parity shortcuts: Ctrl+1..5 pages, Ctrl+Enter execute, Escape close popovers
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!$("sites-modal").classList.contains("hidden")) {
+        $("sites-modal").classList.add("hidden");
+      } else if (!$("sniff-box").classList.contains("hidden")) {
+        $("sniff-box").classList.add("hidden");
+      } else if (!$("export-player-bar").classList.contains("hidden")) {
+        closeInlinePreview();
+      }
+      return;
+    }
     if (!e.ctrlKey && !e.metaKey) return;
     const pages = ["download", "search", "batch", "local", "exports"];
     const idx = parseInt(e.key, 10) - 1;
@@ -1103,15 +1128,49 @@ async function init() {
   $("preset-mp3").onclick = () => startDownload(null, "audio", { audio_format: "mp3", audio_bitrate: "320", format_id: null });
   $("preset-split").onclick = () => startDownload(null, "both", { format_id: null });
 
+  function selectLocalAction(action) {
+    selectedLocalAction = action;
+    document.querySelectorAll("#local-op-grid .mode-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.action === action);
+    });
+    syncLocalControls();
+  }
+
   // Local Extractor cards
   document.querySelectorAll("#local-op-grid .mode-card").forEach((card) => {
-    card.onclick = () => {
-      selectedLocalAction = card.dataset.action;
-      document.querySelectorAll("#local-op-grid .mode-card").forEach((c) => c.classList.remove("active"));
-      card.classList.add("active");
-      syncLocalControls();
-    };
+    card.onclick = () => selectLocalAction(card.dataset.action);
   });
+
+  // Quick Local Extractor presets
+  $("preset-ext-mp3").onclick = () => {
+    selectLocalAction("audio");
+    $("sel-local-audio").value = "mp3";
+    $("sel-local-bitrate").value = "320k";
+    $("inp-local-start").value = "";
+    $("inp-local-duration").value = "";
+    startExtract();
+  };
+  $("preset-ext-mute").onclick = () => {
+    selectLocalAction("video");
+    $("chk-keep-audio").checked = false;
+    $("inp-local-start").value = "";
+    $("inp-local-duration").value = "";
+    startExtract();
+  };
+  $("preset-ext-720").onclick = () => {
+    selectLocalAction("convert");
+    $("sel-convert-fmt").value = "mp4";
+    $("sel-convert-height").value = "720";
+    startExtract();
+  };
+  $("preset-ext-ring").onclick = () => {
+    selectLocalAction("audio");
+    $("sel-local-audio").value = "mp3";
+    $("sel-local-bitrate").value = "192k";
+    $("inp-local-start").value = "00:00:00";
+    $("inp-local-duration").value = "00:00:30";
+    startExtract();
+  };
 
   // URL Input & Sniffer
   $("url-input").addEventListener("input", (e) => {
@@ -1480,6 +1539,9 @@ async function init() {
     $("inp-sites-filter").focus();
   };
   $("btn-close-sites").onclick = () => $("sites-modal").classList.add("hidden");
+  $("sites-modal").onclick = (e) => {
+    if (e.target === $("sites-modal")) $("sites-modal").classList.add("hidden");
+  };
   $("inp-sites-filter").oninput = (e) => {
     if (sitesFilterTimer) clearTimeout(sitesFilterTimer);
     sitesFilterTimer = setTimeout(() => querySitesModal(e.target.value), 160);

@@ -1743,7 +1743,10 @@ class BatchWorker(QThread):
                 cancel_event=self.cancel_event,
                 **self.kwargs,
             )
-            self.progress.emit(100, "Batch Completed")
+            if self.cancel_event.is_set():
+                self.progress.emit(0, "Batch Cancelled")
+            else:
+                self.progress.emit(100, "Batch Completed")
             self.succeeded.emit(results, self.output_dir)
         except Exception as exc:
             self.progress.emit(0, "Batch Failed")
@@ -2879,7 +2882,7 @@ class MainWindow(QMainWindow):
         self.convert_container_combo = QComboBox()
         self.convert_container_combo.addItems(list(SUPPORTED_VIDEO_CONTAINERS))
         self.convert_height_combo = QComboBox()
-        self.convert_height_combo.addItems(["Original", "1080", "720", "480", "360"])
+        self.convert_height_combo.addItems(["Original", "2160", "1440", "1080", "720", "480", "360"])
         self.merge_audio_input = QLineEdit()
         self.merge_audio_input.setPlaceholderText("Audio track to merge (.mp3/.m4a/.wav)...")
         self.merge_audio_btn = QPushButton("Audio File")
@@ -2927,12 +2930,17 @@ class MainWindow(QMainWindow):
         ex_hdr = QHBoxLayout()
         ex_title = QLabel("Exported Files & Saved History")
         ex_title.setObjectName("cardTitle")
+        self.exports_filter_input = QLineEdit()
+        self.exports_filter_input.setPlaceholderText("Filter exports...")
+        self.exports_filter_input.setFixedWidth(180)
+        self.exports_filter_input.textChanged.connect(self._filter_exports_list)
         open_file_btn = QPushButton("Play / Open File")
         open_file_btn.clicked.connect(self._open_selected_export_file)
         copy_path_btn = QPushButton("Copy Path")
         copy_path_btn.clicked.connect(self._copy_selected_export_path)
         ex_hdr.addWidget(ex_title)
         ex_hdr.addStretch()
+        ex_hdr.addWidget(self.exports_filter_input)
         ex_hdr.addWidget(open_file_btn)
         ex_hdr.addWidget(copy_path_btn)
         self.exports_list = QListWidget()
@@ -3348,6 +3356,13 @@ class MainWindow(QMainWindow):
         self.exports_list.clear()
         self.log_box.clear()
 
+    def _filter_exports_list(self, text: str) -> None:
+        q = text.strip().lower()
+        for idx in range(self.exports_list.count()):
+            item = self.exports_list.item(idx)
+            if item is not None:
+                item.setHidden(bool(q) and q not in item.text().lower())
+
     def _on_progress(self, value: int, label: str) -> None:
         self.status_label.setText(label)
         if value < 0:
@@ -3477,6 +3492,7 @@ class MainWindow(QMainWindow):
     def _launch_single_download(self, url: str, **kwargs: Any) -> None:
         out_dir = Path(self.dl_output_input.text().strip() or "downloads").resolve()
         self._last_output_dir = out_dir
+        self._last_download_url = url
         self._cancel_event = threading.Event()
         self._set_busy(True, cancellable=True)
         self._on_progress(0, "Initializing download...")
@@ -3494,6 +3510,7 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         self._last_output_dir = out_dir
         self._append_log(f"Finished [{result.platform}]: {result.title}")
+        dl_url = getattr(self, "_last_download_url", "")
         for label, path in (
             ("Video", result.video_path),
             ("Video-only", result.video_only_path),
@@ -3501,10 +3518,10 @@ class MainWindow(QMainWindow):
         ):
             if path:
                 self._append_log(f"  {label}: {path}")
-                self._record_export(label, path, title=result.title, platform=result.platform)
+                self._record_export(label, path, title=result.title, platform=result.platform, url=dl_url)
         for extra in result.extra_files:
             self._append_log(f"  Extra: {extra}")
-            self._record_export("Extra", extra, title=result.title, platform=result.platform)
+            self._record_export("Extra", extra, title=result.title, platform=result.platform, url=dl_url)
         self.toast.show_message(
             f"Saved: {result.title[:44]}",
             action_label="Open Folder",
@@ -3592,6 +3609,7 @@ class MainWindow(QMainWindow):
         worker.item_done.connect(self._on_batch_item)
         worker.succeeded.connect(self._on_batch_done)
         worker.failed.connect(self._on_worker_error)
+        worker.finished.connect(worker.deleteLater)
         self._worker = worker
         worker.start()
 
