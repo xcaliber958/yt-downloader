@@ -263,6 +263,39 @@ async function saveBlobToChromeDownloads(blob, fileName, meta = {}) {
   return { downloadId, path: subpath, blobUrl };
 }
 
+async function fetchWithRetry(url, fetchOpts = {}, maxRetries = 3) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    if (standaloneCancelFlag) throw new Error("Cancelled");
+    try {
+      const r = await fetch(url, fetchOpts);
+      if (r.ok || r.status === 206) return r;
+      if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) {
+        throw new Error(`HTTP ${r.status}`);
+      }
+      lastErr = new Error(`HTTP ${r.status}`);
+    } catch (err) {
+      if (err && err.message === "Cancelled") throw err;
+      lastErr = err;
+    }
+    if (attempt < maxRetries - 1) {
+      const waitMs = Math.round(220 * (2 ** attempt) + Math.random() * 140);
+      await new Promise((res) => setTimeout(res, waitMs));
+    }
+  }
+  throw lastErr || new Error("Fetch failed after retries");
+}
+
+function formatTelemetry(bytesLoaded, elapsedMs, doneCount, totalCount) {
+  const mb = (bytesLoaded / (1024 * 1024)).toFixed(2);
+  const sec = Math.max(0.25, elapsedMs / 1000);
+  const mbps = (bytesLoaded / (1024 * 1024)) / sec;
+  const speed = mbps >= 1 ? `${mbps.toFixed(1)} MB/s` : `${Math.round((bytesLoaded / 1024) / sec)} KB/s`;
+  const remSeg = Math.max(0, totalCount - doneCount);
+  const etaSec = doneCount > 0 ? Math.round((sec / doneCount) * remSeg) : 0;
+  return `${mb} MB • ${speed}${etaSec > 0 ? ` • ${etaSec}s left` : ""}`;
+}
+
 async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "", pageUrl = "", mode = "video") {
   standaloneCancelFlag = false;
   setStatus(-1, "Parsing HLS playlist...");
@@ -273,7 +306,7 @@ async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "
   };
 
   let mediaUrl = m3u8Url;
-  let playlistText = await (await fetch(mediaUrl)).text();
+  let playlistText = await (await fetchWithRetry(mediaUrl)).text();
 
   // Handle Master Playlist -> pick separate audio track when audio-only requested, else best matching video variant
   if (playlistText.includes("#EXT-X-STREAM-INF")) {
@@ -308,28 +341,44 @@ async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "
     if (mode === "audio" && audioTracks.length) {
       mediaUrl = audioTracks[0].uri;
       appendLog(`Selected HLS separate audio track${audioTracks[0].lang ? ` (${audioTracks[0].lang})` : ""}`);
-      playlistText = await (await fetch(mediaUrl)).text();
+      playlistText = await (await fetchWithRetry(mediaUrl)).text();
     } else if (variants.length) {
       variants.sort((a, b) => (b.height - a.height) || (b.bandwidth - a.bandwidth));
       const targetH = parseInt(qualityPref, 10);
       const picked = (!Number.isNaN(targetH) && variants.find((v) => v.height > 0 && v.height <= targetH)) || variants[0];
       mediaUrl = picked.url;
       appendLog(`Selected HLS variant: ${picked.height ? picked.height + "p" : "Best"}`);
-      playlistText = await (await fetch(mediaUrl)).text();
+      playlistText = await (await fetchWithRetry(mediaUrl)).text();
     }
   }
 
-  // Parse Media Playlist segments, optional fMP4 init map, and optional AES-128 key
+  // Parse Media Playlist segments, #EXT-X-BYTERANGE, optional fMP4 init map, and optional AES-128 key
   const lines = playlistText.split(/\r?\n/);
-  let initUrl = null;
+  let initSpec = null;
   let keySpec = null;
+  let nextByteRange = null;
+  let runningRangeOffset = 0;
   const segments = [];
+
+  const parseByteRange = (val) => {
+    const [lenStr, offStr] = val.split("@");
+    const len = parseInt(lenStr, 10);
+    const offset = offStr !== undefined ? parseInt(offStr, 10) : runningRangeOffset;
+    runningRangeOffset = offset + len;
+    return { start: offset, end: offset + len - 1 };
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i].trim();
     if (!ln) continue;
     if (ln.startsWith("#EXT-X-MAP:")) {
       const m = ln.match(/URI="([^"]+)"/i);
-      if (m) initUrl = resolveUrl(mediaUrl, m[1]);
+      const br = ln.match(/BYTERANGE="([^"]+)"/i);
+      if (m) {
+        initSpec = { url: resolveUrl(mediaUrl, m[1]), range: br ? parseByteRange(br[1]) : null };
+      }
+    } else if (ln.startsWith("#EXT-X-BYTERANGE:")) {
+      nextByteRange = parseByteRange(ln.slice("#EXT-X-BYTERANGE:".length));
     } else if (ln.startsWith("#EXT-X-KEY:")) {
       const methodM = ln.match(/METHOD=([A-Z0-9-]+)/i);
       const uriM = ln.match(/URI="([^"]+)"/i);
@@ -338,29 +387,36 @@ async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "
         keySpec = { uri: resolveUrl(mediaUrl, uriM[1]), ivHex: ivM ? ivM[1] : null };
       }
     } else if (!ln.startsWith("#")) {
-      segments.push(resolveUrl(mediaUrl, ln));
+      segments.push({ url: resolveUrl(mediaUrl, ln), range: nextByteRange });
+      nextByteRange = null;
     }
   }
   if (!segments.length) throw new Error("HLS playlist has no downloadable segments.");
 
   let cryptoKey = null;
   if (keySpec) {
-    const rawKey = await (await fetch(keySpec.uri)).arrayBuffer();
+    const rawKey = await (await fetchWithRetry(keySpec.uri)).arrayBuffer();
     cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-CBC" }, false, ["decrypt"]);
   }
 
   const buffers = new Array(segments.length);
-  const initBuf = initUrl ? await (await fetch(initUrl)).arrayBuffer() : null;
+  const initFetchOpts = initSpec && initSpec.range
+    ? { headers: { Range: `bytes=${initSpec.range.start}-${initSpec.range.end}` } }
+    : {};
+  const initBuf = initSpec ? await (await fetchWithRetry(initSpec.url, initFetchOpts)).arrayBuffer() : null;
   let doneCount = 0;
+  let totalBytes = initBuf ? initBuf.byteLength : 0;
   let cursor = 0;
+  const startedAt = performance.now();
   const workers = Math.min(6, segments.length);
 
   const workerFn = async () => {
     while (cursor < segments.length) {
       if (standaloneCancelFlag) throw new Error("Cancelled");
       const idx = cursor++;
-      const res = await fetch(segments[idx]);
-      if (!res.ok) throw new Error(`Segment ${idx + 1} HTTP ${res.status}`);
+      const seg = segments[idx];
+      const fOpts = seg.range ? { headers: { Range: `bytes=${seg.range.start}-${seg.range.end}` } } : {};
+      const res = await fetchWithRetry(seg.url, fOpts, 3);
       let buf = await res.arrayBuffer();
       if (cryptoKey) {
         const iv = new Uint8Array(16);
@@ -373,16 +429,18 @@ async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "
         buf = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, cryptoKey, buf);
       }
       buffers[idx] = buf;
+      totalBytes += buf.byteLength;
       doneCount++;
       const pct = Math.min(96, Math.round((doneCount / segments.length) * 95));
-      setStatus(pct, `Downloading HLS ${doneCount}/${segments.length} segments...`);
+      const tel = formatTelemetry(totalBytes, performance.now() - startedAt, doneCount, segments.length);
+      setStatus(pct, `Downloading HLS ${doneCount}/${segments.length} • ${tel}`);
     }
   };
 
   await Promise.all(Array.from({ length: workers }, workerFn));
 
   const parts = initBuf ? [initBuf, ...buffers] : buffers;
-  const isFmp4 = Boolean(initBuf);
+  const isFmp4 = Boolean(initSpec);
   const mime = isFmp4 ? "video/mp4" : "video/mp2t";
   const ext = isFmp4 ? ".mp4" : ".ts";
   const baseName = sanitizeLocalFilename(titleHint || "hls_stream", ext);
@@ -393,7 +451,7 @@ async function downloadHlsInBrowser(m3u8Url, qualityPref = "best", titleHint = "
     title: titleHint || baseName
   });
   setStatus(100, "Saved via Chrome Downloads");
-  appendLog(`Saved HLS (${segments.length} segments): ${saved.path}`);
+  appendLog(`Saved HLS (${segments.length} segs, ${(totalBytes / (1024 * 1024)).toFixed(2)} MB): ${saved.path}`);
   return saved;
 }
 
@@ -608,9 +666,28 @@ async function loadSettingsAndHistory() {
 
   cachedHistory = data.ms_history || [];
   renderHistory(cachedHistory);
+  syncExportsWithDownloads();
   syncModeControls();
   syncExtraControls();
   syncLocalControls();
+}
+
+const DOWNLOAD_SIZE_CACHE = new Map();
+
+async function syncExportsWithDownloads() {
+  const ids = cachedHistory.map((e) => e.downloadId).filter((id) => id && !DOWNLOAD_SIZE_CACHE.has(id)).slice(0, 30);
+  if (!ids.length) return;
+  const resp = await sendBgMessage({ type: "lookupDownloads", ids });
+  if (resp && resp.ok && resp.map) {
+    let changed = false;
+    Object.entries(resp.map).forEach(([id, info]) => {
+      if (info && (info.state === "complete" || info.fileSize > 0)) {
+        DOWNLOAD_SIZE_CACHE.set(Number(id), info);
+        changed = true;
+      }
+    });
+    if (changed) renderHistory(cachedHistory, $("inp-history-filter").value);
+  }
 }
 
 function renderHistory(items, filterText = "") {
@@ -637,10 +714,14 @@ function renderHistory(items, filterText = "") {
 
     const fullPath = entry.path || "";
     const fileName = fullPath.split(/[\\/]/).pop() || fullPath;
+    const metaInfo = entry.downloadId ? DOWNLOAD_SIZE_CACHE.get(entry.downloadId) : null;
+    const sizeLabel = metaInfo && metaInfo.fileSize > 0
+      ? (metaInfo.fileSize >= 1048576 ? ` • ${(metaInfo.fileSize / 1048576).toFixed(1)} MB` : ` • ${Math.round(metaInfo.fileSize / 1024)} KB`)
+      : "";
     const labelSpan = document.createElement("span");
     labelSpan.className = "sniff-item-url";
     labelSpan.title = fullPath;
-    labelSpan.textContent = `[${entry.created_at || ""} • ${entry.label || "File"}] ${fileName}`;
+    labelSpan.textContent = `[${entry.created_at || ""} • ${entry.label || "File"}${sizeLabel}] ${fileName}`;
 
     const btns = document.createElement("div");
     btns.className = "row-compact";
@@ -829,6 +910,7 @@ async function addHistoryEntries(entries, jobId = "") {
   }
   cachedHistory = updated;
   renderHistory(cachedHistory, $("inp-history-filter").value);
+  setTimeout(syncExportsWithDownloads, 600);
 }
 
 async function getActiveTabIdSafe() {

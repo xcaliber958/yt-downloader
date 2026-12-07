@@ -648,6 +648,38 @@ async function fetchDailymotionMedia(url, streams) {
   }
 }
 
+const INSPECT_CACHE = new Map();
+const INSPECT_CACHE_TTL_MS = 5 * 60 * 1000;
+let bridgeStatusCache = { ts: 0, res: { ok: false, data: null } };
+
+function scoreStream(s) {
+  let score = 0;
+  const lbl = `${s.kind || ""} ${s.label || ""} ${s.url || ""}`.toLowerCase();
+  if (s.kind === "MP4" || s.kind === "WEBM" || s.kind === "CDN" || s.kind === "IG-MP4" || s.kind === "TT-MP4") score += 50;
+  else if (s.kind === "HLS") score += 42;
+  else if (s.kind === "AUDIO" || s.kind === "MP3") score += 25;
+  if (/2160|4k/.test(lbl)) score += 90;
+  else if (/1440/.test(lbl)) score += 85;
+  else if (/1080/.test(lbl)) score += 80;
+  else if (/720/.test(lbl)) score += 65;
+  else if (/480/.test(lbl)) score += 45;
+  else if (/360/.test(lbl)) score += 30;
+  if (/hd|high|master/.test(lbl)) score += 20;
+  if (/preview|thumb|sprite|teaser/.test(lbl)) score -= 40;
+  return score;
+}
+
+function rankStreams(list) {
+  return list.slice().sort((a, b) => scoreStream(b) - scoreStream(a));
+}
+
+async function fetchPlatformMeta(url, streams) {
+  return (await fetchRedditMedia(url, streams))
+    || (await fetchTwitterMedia(url, streams))
+    || (await fetchVimeoMedia(url, streams))
+    || (await fetchDailymotionMedia(url, streams));
+}
+
 async function browserInspectUrl(url, preferredTabId = null) {
   const streams = [];
   let title = "";
@@ -670,50 +702,74 @@ async function browserInspectUrl(url, preferredTabId = null) {
     matchedTabId = exact ? exact.id : preferredTabId;
   } catch {}
 
+  const netCount = matchedTabId && TAB_STREAMS.has(matchedTabId) ? TAB_STREAMS.get(matchedTabId).length : 0;
+  const cacheKey = `${url}|${netCount}`;
+  const cached = INSPECT_CACHE.get(cacheKey);
+  if (cached && (Date.now() - cached.ts) < INSPECT_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
   if (matchedTabId && TAB_STREAMS.has(matchedTabId)) {
     for (const s of TAB_STREAMS.get(matchedTabId)) {
       addUniqueStream(streams, s.url, s.kind, `${s.kind} Captured Stream`);
     }
   }
 
-  // 2. Inspect active/matched Chrome tab DOM if available
-  if (matchedTabId && !isDirectDownloadableUrl(url) && !isHlsUrl(url)) {
-    const domInfo = await inspectTabViaScripting(matchedTabId);
-    if (domInfo) {
-      title = title || domInfo.title;
-      uploader = uploader || domInfo.uploader;
-      thumbnail = thumbnail || domInfo.thumbnail;
-      durationSec = domInfo.durationSec || durationSec;
-      for (const s of domInfo.streams) addUniqueStream(streams, s.url, s.kind, s.label);
-    }
-  }
-
-  // 3. Platform-specific extractors (Reddit, X/Twitter, Vimeo, Dailymotion) & oEmbed + HTML scan
-  if (!isDirectDownloadableUrl(url) && !isHlsUrl(url)) {
-    const platMeta = (await fetchRedditMedia(url, streams))
-      || (await fetchTwitterMedia(url, streams))
-      || (await fetchVimeoMedia(url, streams))
-      || (await fetchDailymotionMedia(url, streams));
-    if (platMeta) {
-      title = title || platMeta.title || "";
-      uploader = uploader || platMeta.uploader || "";
-      thumbnail = thumbnail || platMeta.thumbnail || "";
-      durationSec = platMeta.durationSec || durationSec;
-    }
-    const oembed = await fetchOembedMeta(url);
-    if (oembed) {
-      title = title || oembed.title || "";
-      uploader = uploader || oembed.author_name || "";
-      thumbnail = thumbnail || oembed.thumbnail_url || "";
-    }
-    try {
+  // 2. Inspect active/matched Chrome tab DOM + run platform/oEmbed/HTML fetches in parallel
+  const isRawStream = isDirectDownloadableUrl(url) || isHlsUrl(url);
+  if (!isRawStream) {
+    const domPromise = matchedTabId ? inspectTabViaScripting(matchedTabId) : Promise.resolve(null);
+    const platPromise = fetchPlatformMeta(url, streams);
+    const oembedPromise = fetchOembedMeta(url);
+    const htmlPromise = (async () => {
       const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 5500);
-      const r = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(tid);
-      const ct = (r.headers.get("content-type") || "").toLowerCase();
-      if (ct.includes("text/html") && r.ok) {
-        const html = (await r.text()).slice(0, 650000);
+      const tid = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const r = await fetch(url, { signal: ctrl.signal, redirect: "follow" });
+        const ct = (r.headers.get("content-type") || "").toLowerCase();
+        if (!ct.includes("text/html") || !r.ok) return { finalUrl: r.url || url, html: "" };
+        return { finalUrl: r.url || url, html: (await r.text()).slice(0, 650000) };
+      } finally {
+        clearTimeout(tid);
+      }
+    })();
+
+    const [domRes, platRes, oembedRes, htmlRes] = await Promise.allSettled([domPromise, platPromise, oembedPromise, htmlPromise]);
+
+    if (domRes.status === "fulfilled" && domRes.value) {
+      const d = domRes.value;
+      title = title || d.title;
+      uploader = uploader || d.uploader;
+      thumbnail = thumbnail || d.thumbnail;
+      durationSec = d.durationSec || durationSec;
+      for (const s of d.streams) addUniqueStream(streams, s.url, s.kind, s.label);
+    }
+    if (platRes.status === "fulfilled" && platRes.value) {
+      const p = platRes.value;
+      title = title || p.title || "";
+      uploader = uploader || p.uploader || "";
+      thumbnail = thumbnail || p.thumbnail || "";
+      durationSec = p.durationSec || durationSec;
+    }
+    if (oembedRes.status === "fulfilled" && oembedRes.value) {
+      const o = oembedRes.value;
+      title = title || o.title || "";
+      uploader = uploader || o.author_name || "";
+      thumbnail = thumbnail || o.thumbnail_url || "";
+    }
+    if (htmlRes.status === "fulfilled" && htmlRes.value) {
+      const { finalUrl, html } = htmlRes.value;
+      // Handle short-URL redirects (e.g. redd.it -> reddit.com, dai.ly -> dailymotion.com)
+      if (finalUrl && finalUrl !== url && detectPlatformSimple(finalUrl) !== detectPlatformSimple(url)) {
+        const rPlat = await fetchPlatformMeta(finalUrl, streams);
+        if (rPlat) {
+          title = title || rPlat.title || "";
+          uploader = uploader || rPlat.uploader || "";
+          thumbnail = thumbnail || rPlat.thumbnail || "";
+          durationSec = rPlat.durationSec || durationSec;
+        }
+      }
+      if (html) {
         scanHtmlMediaBlobs(html, streams);
         const pickMeta = (prop) => {
           const m = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, "i"))
@@ -758,22 +814,30 @@ async function browserInspectUrl(url, preferredTabId = null) {
         const rawMediaMatches = html.match(/https?:\/\/[^"'\\\s<>]+?\.(?:mp4|m3u8|webm|mp3|m4a)(?:\?[^"'\\\s<>]*)?/gi) || [];
         rawMediaMatches.slice(0, 20).forEach((mUrl) => addUniqueStream(streams, mUrl, null, "Embedded Media"));
       }
-    } catch {}
+    }
   }
 
-  return {
+  const ranked = rankStreams(streams).slice(0, 25);
+  const result = {
     ok: true,
     title: title || url,
     uploader: uploader || detectPlatformSimple(url).toUpperCase(),
     duration_text: formatDurationSec(durationSec),
     thumbnail_data_url: thumbnail || "",
-    streams: streams.slice(0, 25),
-    formats: streams.slice(0, 25).map((s) => ({ id: s.url, label: `[${s.kind}] ${s.label}` })),
-    available_resolutions: streams.slice(0, 4).map((s) => s.kind),
+    streams: ranked,
+    formats: ranked.map((s) => ({ id: s.url, label: `[${s.kind}] ${s.label}` })),
+    available_resolutions: ranked.slice(0, 4).map((s) => s.kind),
     is_playlist: playlistEntries.length > 1,
     entry_count: playlistEntries.length,
     playlist_entries: playlistEntries
   };
+
+  if (INSPECT_CACHE.size >= 40) {
+    const oldestKey = INSPECT_CACHE.keys().next().value;
+    if (oldestKey) INSPECT_CACHE.delete(oldestKey);
+  }
+  INSPECT_CACHE.set(cacheKey, { ts: Date.now(), data: result });
+  return result;
 }
 
 async function browserSearchYouTube(query, limit = 10) {
@@ -857,12 +921,23 @@ async function ensureBridgeOnline(idleSeconds = 300) {
 }
 
 async function getBridgeStatusWithWake(allowWake = false, idleSeconds = 300) {
-  const initial = await fetchBridgeStatus(350);
-  if (initial.ok) return initial;
-  if (!allowWake) return { ok: false, data: null };
+  if (!allowWake && (Date.now() - bridgeStatusCache.ts) < 10000) {
+    return bridgeStatusCache.res;
+  }
+  const initial = await fetchBridgeStatus(220);
+  if (initial.ok) {
+    bridgeStatusCache = { ts: Date.now(), res: initial };
+    return initial;
+  }
+  if (!allowWake) {
+    bridgeStatusCache = { ts: Date.now(), res: { ok: false, data: null } };
+    return bridgeStatusCache.res;
+  }
   const woke = await wakeViaNativeHost(idleSeconds);
   if (!woke) return { ok: false, data: null };
-  return fetchBridgeStatus(1500);
+  const after = await fetchBridgeStatus(1500);
+  bridgeStatusCache = { ts: Date.now(), res: after };
+  return after;
 }
 
 async function directChromeDownload(url, opts = {}) {
