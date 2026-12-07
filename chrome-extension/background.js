@@ -150,6 +150,7 @@ function detectPlatformSimple(url) {
     if (host.includes("reddit") || host.includes("redd.it")) return "reddit";
     if (host.includes("twitch")) return "twitch";
     if (host.includes("vimeo")) return "vimeo";
+    if (host.includes("dailymotion") || host.includes("dai.ly")) return "dailymotion";
     if (host.includes("bilibili") || host.includes("b23.tv")) return "bilibili";
     if (host.includes("bsky.app")) return "bluesky";
   } catch {}
@@ -374,6 +375,7 @@ function decodeHtmlEntities(str) {
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/\\u0026/gi, "&")
+    .replace(/\\u002f/gi, "/")
     .replace(/\\u003d/gi, "=")
     .replace(/\\\//g, "/");
 }
@@ -587,6 +589,65 @@ async function fetchTwitterMedia(url, streams) {
   }
 }
 
+async function fetchVimeoMedia(url, streams) {
+  if (detectPlatformSimple(url) !== "vimeo") return null;
+  const m = url.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
+  if (!m) return null;
+  try {
+    const r = await fetch(`https://player.vimeo.com/video/${m[1]}/config`);
+    if (!r.ok) return null;
+    const cfg = await r.json();
+    const prog = (cfg.request && cfg.request.files && cfg.request.files.progressive) || [];
+    prog.slice().sort((a, b) => (b.height || 0) - (a.height || 0)).forEach((p) => {
+      if (p && p.url) addUniqueStream(streams, p.url, "MP4", `Vimeo ${p.quality || p.height + "p"}`);
+    });
+    const hls = cfg.request && cfg.request.files && cfg.request.files.hls && cfg.request.files.hls.cdns;
+    if (hls) {
+      Object.values(hls).forEach((cdn) => {
+        if (cdn && cdn.url) addUniqueStream(streams, cdn.url, "HLS", "Vimeo HLS Stream");
+      });
+    }
+    const vid = cfg.video || {};
+    const thumbs = vid.thumbs || {};
+    return {
+      title: vid.title || "",
+      uploader: (vid.owner && vid.owner.name) || "Vimeo",
+      thumbnail: thumbs["1280"] || thumbs["960"] || thumbs["640"] || thumbs.base || "",
+      durationSec: Number(vid.duration || 0)
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchDailymotionMedia(url, streams) {
+  if (detectPlatformSimple(url) !== "dailymotion") return null;
+  const m = url.match(/(?:dailymotion\.com\/(?:video|embed\/video)|dai\.ly)\/([a-zA-Z0-9]+)/i);
+  if (!m) return null;
+  try {
+    const r = await fetch(`https://www.dailymotion.com/player/metadata/video/${m[1]}`);
+    if (!r.ok) return null;
+    const data = await r.json();
+    const quals = data.qualities || {};
+    Object.entries(quals).forEach(([q, list]) => {
+      (list || []).forEach((item) => {
+        if (item && item.url) {
+          const isHls = isHlsUrl(item.url) || (item.type || "").includes("mpegurl");
+          addUniqueStream(streams, item.url, isHls ? "HLS" : "MP4", `Dailymotion ${q}`);
+        }
+      });
+    });
+    return {
+      title: data.title || "",
+      uploader: (data.owner && data.owner.screenname) || "Dailymotion",
+      thumbnail: data.poster_url || (data.posters && (data.posters["720"] || data.posters["480"])) || "",
+      durationSec: Number(data.duration || 0)
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function browserInspectUrl(url, preferredTabId = null) {
   const streams = [];
   let title = "";
@@ -627,9 +688,12 @@ async function browserInspectUrl(url, preferredTabId = null) {
     }
   }
 
-  // 3. Platform-specific extractors (Reddit JSON, X/Twitter API) & oEmbed + HTML scan
+  // 3. Platform-specific extractors (Reddit, X/Twitter, Vimeo, Dailymotion) & oEmbed + HTML scan
   if (!isDirectDownloadableUrl(url) && !isHlsUrl(url)) {
-    const platMeta = (await fetchRedditMedia(url, streams)) || (await fetchTwitterMedia(url, streams));
+    const platMeta = (await fetchRedditMedia(url, streams))
+      || (await fetchTwitterMedia(url, streams))
+      || (await fetchVimeoMedia(url, streams))
+      || (await fetchDailymotionMedia(url, streams));
     if (platMeta) {
       title = title || platMeta.title || "";
       uploader = uploader || platMeta.uploader || "";
@@ -814,7 +878,7 @@ async function directChromeDownload(url, opts = {}) {
   const urlExtMatch = (url.split("?")[0].split("#")[0] || "").match(/\.(mp4|webm|mov|m4v|mp3|m4a|aac|flac|opus|ogg|wav|png|jpg|ts)$/i);
   const ext = urlExtMatch ? `.${urlExtMatch[1].toLowerCase()}` : (opts.fallbackExt || ".mp4");
   const subpath = buildChromeSubpath(opts.subfolder, sanitizeFileName(rawName, ext));
-  const downloadOpts = { url, saveAs: false };
+  const downloadOpts = { url, saveAs: false, conflictAction: "uniquify" };
   if (subpath) downloadOpts.filename = subpath;
   const downloadId = await chrome.downloads.download(downloadOpts);
   const now = new Date().toISOString().slice(0, 16).replace("T", " ");
@@ -996,6 +1060,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendResponse({ ok: true });
     return false;
   }
+  if (msg.type === "lookupDownloads") {
+    const ids = Array.isArray(msg.ids) ? msg.ids.filter(Boolean) : [];
+    Promise.all(ids.map((id) => chrome.downloads.search({ id }).then((arr) => arr && arr[0]).catch(() => null)))
+      .then((items) => {
+        const map = {};
+        items.forEach((it) => {
+          if (it && it.id) map[it.id] = { filename: it.filename || "", state: it.state || "", fileSize: it.fileSize || 0 };
+        });
+        sendResponse({ ok: true, map });
+      });
+    return true;
+  }
   if (msg.type === "getCookiesForUrl") {
     exportNetscapeCookies(msg.url).then((cookiesTxt) => sendResponse({ cookiesTxt }));
     return true;
@@ -1043,5 +1119,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       sendResponse({ media: merged.slice(0, 30) });
     }).catch(() => sendResponse({ media: netStreams }));
     return true;
+  }
+});
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!delta || !delta.id) return;
+  if (delta.state && delta.state.current === "complete") {
+    setBadge("OK", "#10b981");
+    setTimeout(() => setBadge("", "#3b6ef6"), 3000);
   }
 });

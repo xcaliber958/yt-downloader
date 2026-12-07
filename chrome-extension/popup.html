@@ -333,6 +333,10 @@
             <button id="preset-ext-ring" class="chip-btn">0–30s Audio Clip</button>
           </div>
           <div id="local-meta-bar" class="info-chips mt-6 hidden"></div>
+          <div id="local-preview-row" class="local-preview-row hidden">
+            <video id="local-source-video" controls class="media-player-compact"></video>
+            <button id="btn-use-frame-time" class="btn mini-act" title="Copy current video timestamp to Start / Thumbnail time">Use Time</button>
+          </div>
         </div>
 
         <div class="mode-grid-3" id="local-op-grid">
@@ -417,6 +421,7 @@
           </div>
           <audio id="preview-audio" controls class="media-player hidden"></audio>
           <video id="preview-video" controls class="media-player hidden"></video>
+          <img id="preview-image" alt="Thumbnail preview" class="media-player hidden" />
         </div>
         <div class="card">
           <div class="card-hdr">

@@ -244,7 +244,7 @@ async function saveBlobToChromeDownloads(blob, fileName, meta = {}) {
   const blobUrl = URL.createObjectURL(blob);
   const subfolder = $("inp-output-dir").value.trim();
   const subpath = buildChromeSubpath(subfolder, fileName);
-  const dlOpts = { url: blobUrl, saveAs: false };
+  const dlOpts = { url: blobUrl, saveAs: false, conflictAction: "uniquify" };
   if (subpath) dlOpts.filename = subpath;
   const downloadId = await chrome.downloads.download(dlOpts);
   SESSION_BLOBS.set(subpath, blobUrl);
@@ -647,14 +647,16 @@ function renderHistory(items, filterText = "") {
 
     const isAudioPreview = /\.(mp3|m4a|wav|flac|opus|aac|ogg)$/i.test(fileName);
     const isVideoPreview = /\.(mp4|webm|mkv|mov)$/i.test(fileName);
+    const isImagePreview = /\.(png|jpg|jpeg|webp)$/i.test(fileName);
 
-    if (isAudioPreview || isVideoPreview) {
+    if (isAudioPreview || isVideoPreview || isImagePreview) {
       const prevBtn = document.createElement("button");
       prevBtn.className = "btn mini-act";
       prevBtn.textContent = "Preview";
       prevBtn.onclick = (e) => {
         e.stopPropagation();
-        openInlinePreview(fullPath, fileName, isAudioPreview);
+        const kind = isAudioPreview ? "audio" : (isImagePreview ? "image" : "video");
+        openInlinePreview(fullPath, fileName, kind);
       };
       btns.appendChild(prevBtn);
     }
@@ -679,9 +681,10 @@ function renderHistory(items, filterText = "") {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ path: fullPath })
         });
-      } else if (SESSION_BLOBS.has(fullPath) || isAudioPreview || isVideoPreview) {
+      } else if (SESSION_BLOBS.has(fullPath) || isAudioPreview || isVideoPreview || isImagePreview) {
         if (SESSION_BLOBS.has(fullPath)) {
-          openInlinePreview(fullPath, fileName, isAudioPreview);
+          const kind = isAudioPreview ? "audio" : (isImagePreview ? "image" : "video");
+          openInlinePreview(fullPath, fileName, kind);
         } else if (entry.downloadId) {
           sendBgMessage({ type: "openDownload", downloadId: entry.downloadId });
         } else {
@@ -738,16 +741,19 @@ function closeInlinePreview() {
   const bar = $("export-player-bar");
   const au = $("preview-audio");
   const vid = $("preview-video");
+  const img = $("preview-image");
   au.pause();
   vid.pause();
   au.removeAttribute("src");
   vid.removeAttribute("src");
+  img.removeAttribute("src");
   au.classList.add("hidden");
   vid.classList.add("hidden");
+  img.classList.add("hidden");
   bar.classList.add("hidden");
 }
 
-function openInlinePreview(filePath, fileName, isAudio) {
+function openInlinePreview(filePath, fileName, mediaKind) {
   const localBlobUrl = SESSION_BLOBS.get(filePath);
   if (!bridgeOnline && !localBlobUrl) {
     return showToast("Use Folder / Play to open saved Chrome downloads.");
@@ -755,18 +761,24 @@ function openInlinePreview(filePath, fileName, isAudio) {
   const bar = $("export-player-bar");
   const au = $("preview-audio");
   const vid = $("preview-video");
+  const img = $("preview-image");
   au.pause();
   vid.pause();
 
+  const kind = typeof mediaKind === "boolean" ? (mediaKind ? "audio" : "video") : mediaKind;
   const streamUrl = localBlobUrl || `${BRIDGE_URL}/api/stream?path=${encodeURIComponent(filePath)}`;
   $("preview-title").textContent = fileName;
-  if (isAudio) {
-    vid.classList.add("hidden");
+  au.classList.add("hidden");
+  vid.classList.add("hidden");
+  img.classList.add("hidden");
+  if (kind === "audio") {
     au.classList.remove("hidden");
     au.src = streamUrl;
     au.play().catch(() => {});
+  } else if (kind === "image") {
+    img.classList.remove("hidden");
+    img.src = streamUrl;
   } else {
-    au.classList.add("hidden");
     vid.classList.remove("hidden");
     vid.src = streamUrl;
     vid.play().catch(() => {});
@@ -1651,6 +1663,16 @@ async function querySitesModal(query) {
   }
 }
 
+let localSourceObjUrl = null;
+
+function formatHMS(sec) {
+  const total = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 function handlePickedLocalFile(file) {
   if (!file) return;
   const dt = new DataTransfer();
@@ -1661,6 +1683,19 @@ function handlePickedLocalFile(file) {
   $("local-file-label").textContent = `Ready in Chrome: ${file.name} (${mb} MB)`;
 
   const metaBar = $("local-meta-bar");
+  const previewRow = $("local-preview-row");
+  const sourceVid = $("local-source-video");
+  if (localSourceObjUrl) {
+    URL.revokeObjectURL(localSourceObjUrl);
+    localSourceObjUrl = null;
+  }
+  localSourceObjUrl = URL.createObjectURL(file);
+
+  if (sourceVid && previewRow) {
+    sourceVid.src = localSourceObjUrl;
+    previewRow.classList.remove("hidden");
+  }
+
   if (!metaBar) return;
   metaBar.innerHTML = "";
   const addChip = (txt) => {
@@ -1672,7 +1707,6 @@ function handlePickedLocalFile(file) {
   addChip(`${mb} MB`);
   metaBar.classList.remove("hidden");
 
-  const objUrl = URL.createObjectURL(file);
   const isAud = (file.type || "").startsWith("audio/");
   const probe = document.createElement(isAud ? "audio" : "video");
   probe.preload = "metadata";
@@ -1685,10 +1719,8 @@ function handlePickedLocalFile(file) {
       const s = Math.floor(probe.duration % 60);
       addChip(`${m}:${String(s).padStart(2, "0")}`);
     }
-    URL.revokeObjectURL(objUrl);
   };
-  probe.onerror = () => URL.revokeObjectURL(objUrl);
-  probe.src = objUrl;
+  probe.src = localSourceObjUrl;
 }
 
 function syncFromTab(tab) {
@@ -2160,6 +2192,13 @@ async function init() {
 
   // Local Extractor & Drag-and-Drop
   $("btn-pick-local").onclick = () => $("inp-local-file").click();
+  $("btn-use-frame-time").onclick = () => {
+    const vid = $("local-source-video");
+    const hms = formatHMS(vid ? vid.currentTime : 0);
+    $("inp-thumb-ts").value = hms;
+    $("inp-local-start").value = hms;
+    showToast(`Set Start & Thumb time to ${hms}`);
+  };
   $("inp-local-file").onchange = () => {
     handlePickedLocalFile($("inp-local-file").files && $("inp-local-file").files[0]);
   };

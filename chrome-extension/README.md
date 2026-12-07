@@ -1,9 +1,9 @@
-# Media Studio PRO — Chrome Extension (`v2.6.0`)
+# Media Studio PRO — Chrome Extension (`v2.7.0`)
 
 A bright, light-glassmorphism Chrome MV3 extension that works **100% standalone right inside Chrome** — **install once and use immediately, nothing to run or install on your PC**.
 
 - **Direct ZIP Download:** [`media-studio-pro-chrome-extension.zip`](https://github.com/xcaliber958/yt-downloader/raw/main/media-studio-pro-chrome-extension.zip)
-- **GitHub Releases:** [Latest Release (`v2.6.0`)](https://github.com/xcaliber958/yt-downloader/releases/latest)
+- **GitHub Releases:** [Latest Release (`v2.7.0`)](https://github.com/xcaliber958/yt-downloader/releases/latest)
 
 ---
 
